@@ -9,14 +9,29 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from src.api.middleware import require_permission
 from src.queue.webhook_dlq import WebhookDLQ
 from src.queue.webhook_store import WebhookStore
+from src.security.rbac import Permission
 
 
-router = APIRouter(prefix="/webhooks", tags=["webhooks"])
+# P0 fix: webhook routes ship the global delivery secret + can target
+# any URL. Without an auth gate, any authenticated viewer (or anonymous
+# request when AuthN middleware is absent) could:
+#   * register an attacker URL → SSRF + exfiltration of document content
+#   * force-redeliver another tenant's DLQ entries
+#   * list every tenant's delivery logs
+#
+# Locking the whole router behind ``api:webhook`` makes every handler
+# require the permission at dependency time, before any route body runs.
+router = APIRouter(
+    prefix="/webhooks",
+    tags=["webhooks"],
+    dependencies=[Depends(require_permission(Permission.API_WEBHOOK))],
+)
 
 # Module-level store instance (can be replaced at startup)
 _store: WebhookStore | None = None

@@ -62,7 +62,65 @@ _BLOCKED_HOSTNAMES: frozenset[str] = frozenset(
 
 
 def _is_private_or_unsafe(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> tuple[bool, str | None]:
-    """Return (unsafe, reason)."""
+    """Return (unsafe, reason).
+
+    For IPv6 addresses we unwrap three transition formats BEFORE the
+    generic ``is_loopback``/``is_private``/``is_reserved`` checks so the
+    inner destination governs the verdict (not the outer wrapper, which
+    stdlib often classifies as ``reserved`` or ``private`` by accident
+    of IETF block assignment).
+
+    The three formats:
+
+    * **IPv4-mapped IPv6** (``::ffff:0:0/96``) — ``::ffff:127.0.0.1``
+      tunnels 127.0.0.1. Python's stdlib classifies the outer prefix as
+      ``is_reserved``, so without explicit unwrap the reason string is
+      misleading on some runtimes.
+    * **6to4** (``2002::/16``) — destination IPv4 lives in bits [16, 48).
+    * **Teredo** (``2001::/32``) — tunnels arbitrary IPv4 via UDP. The
+      whole prefix is rejected conservatively because the destination
+      IPv4 is XOR-obfuscated and not worth parsing.
+
+    For an IPv6 transition format whose inner IPv4 is PUBLIC, we
+    short-circuit ``return False, None`` so the outer wrapper's
+    ``is_reserved`` flag doesn't false-trip. Otherwise legitimate
+    ``::ffff:8.8.8.8`` traffic would be rejected as "reserved".
+    """
+    # IPv6 transition-format unwrapping runs FIRST so the specific
+    # reason wins over the generic ``is_reserved`` / ``is_private``
+    # classification of the outer wrapper prefix.
+    if isinstance(addr, ipaddress.IPv6Address):
+        # IPv4-mapped: ::ffff:a.b.c.d — judge by the IPv4 inner.
+        mapped = addr.ipv4_mapped
+        if mapped is not None:
+            inner_unsafe, inner_reason = _is_private_or_unsafe(mapped)
+            if inner_unsafe:
+                return True, f"ipv6_mapped_{inner_reason}"
+            # Inner is public — allow, don't trip outer ``is_reserved``.
+            return False, None
+        # 6to4: 2002:WWXX:YYZZ::/48 — embedded IPv4 is bits [16, 48).
+        try:
+            six_to_four = ipaddress.ip_network("2002::/16")
+            if addr in six_to_four:
+                inner_int = (int(addr) >> 80) & 0xFFFFFFFF
+                inner = ipaddress.IPv4Address(inner_int)
+                inner_unsafe, inner_reason = _is_private_or_unsafe(inner)
+                if inner_unsafe:
+                    return True, f"6to4_{inner_reason}"
+                # Inner is public — allow.
+                return False, None
+        except (ValueError, OverflowError):
+            pass
+        # Teredo: 2001::/32 — block entire prefix. Destination IPv4 is
+        # XOR-obfuscated in bits [96, 128); cleanest defence is reject.
+        try:
+            teredo = ipaddress.ip_network("2001::/32")
+            if addr in teredo:
+                return True, "teredo"
+        except (ValueError, TypeError):
+            pass
+
+    # Generic safety checks (apply to IPv4 + non-transition IPv6).
     if addr.is_loopback:
         return True, "loopback"
     if addr.is_link_local:
@@ -83,6 +141,7 @@ def _is_private_or_unsafe(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -
             return True, "cgnat"
     except (ValueError, TypeError):
         pass
+
     return False, None
 
 

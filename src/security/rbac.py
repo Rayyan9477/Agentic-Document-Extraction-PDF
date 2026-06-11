@@ -192,6 +192,13 @@ class User:
     # SEC-MED-002: Concurrent session management
     max_concurrent_sessions: int = 3  # Limit concurrent logins
     active_session_count: int = 0
+    # R1.2: tenant binding. Single-tenant on-prem deploys leave it as
+    # ``"default"``; multi-tenant SaaS deploys assign per-user. The
+    # ``TokenManager`` reads this and embeds it as a JWT claim so the
+    # downstream ``TenantResolverMiddleware`` can route per-tenant
+    # FAISS / calibration / audit / rate-limit state without trusting a
+    # client-supplied ``X-Tenant-ID`` header.
+    tenant_id: str = "default"
 
     def is_password_expired(self, expiry_days: int | None = None) -> bool:
         """Check if password has expired based on password_changed_at."""
@@ -251,6 +258,7 @@ class User:
             "password_expires_days": self.password_expires_days,
             "max_concurrent_sessions": self.max_concurrent_sessions,
             "active_session_count": self.active_session_count,
+            "tenant_id": self.tenant_id,
         }
 
 
@@ -266,6 +274,10 @@ class TokenPayload:
     iat: datetime
     jti: str  # JWT ID for revocation
     token_type: str = "access"
+    # R1.2: tenant binding embedded as a JWT claim. Backwards-compatible
+    # with pre-R1.2 tokens via the ``"default"`` fallback in
+    # ``from_dict``; no forced re-login on upgrade.
+    tenant_id: str = "default"
 
     def to_dict(self) -> dict[str, Any]:
         """Convert payload to dictionary for JWT encoding."""
@@ -278,11 +290,17 @@ class TokenPayload:
             "iat": int(self.iat.timestamp()),
             "jti": self.jti,
             "token_type": self.token_type,
+            "tenant_id": self.tenant_id,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TokenPayload:
-        """Create payload from dictionary."""
+        """Create payload from dictionary.
+
+        Pre-R1.2 tokens have no ``tenant_id`` claim; we default to
+        ``"default"`` so legacy tokens continue to validate without
+        forcing every active session to re-authenticate.
+        """
         return cls(
             sub=data["sub"],
             username=data.get("username", ""),
@@ -292,6 +310,7 @@ class TokenPayload:
             iat=datetime.fromtimestamp(data["iat"], tz=UTC),
             jti=data.get("jti", ""),
             token_type=data.get("token_type", "access"),
+            tenant_id=data.get("tenant_id", "default"),
         )
 
 
@@ -453,6 +472,10 @@ class TokenManager:
             iat=now,
             jti=secrets.token_urlsafe(32),
             token_type="access",
+            # R1.2: embed tenant_id so TenantResolverMiddleware can
+            # bind per-tenant state from a server-issued claim rather
+            # than a client-controlled header.
+            tenant_id=getattr(user, "tenant_id", "default") or "default",
         )
 
         token = jwt.encode(
@@ -485,6 +508,7 @@ class TokenManager:
             iat=now,
             jti=secrets.token_urlsafe(32),
             token_type="refresh",
+            tenant_id=getattr(user, "tenant_id", "default") or "default",
         )
 
         token = jwt.encode(
@@ -830,6 +854,10 @@ class UserStore:
                     password_expires_days=user_data.get("password_expires_days", 90),
                     max_concurrent_sessions=user_data.get("max_concurrent_sessions", 3),
                     active_session_count=user_data.get("active_session_count", 0),
+                    # R1.2: tenant binding. Legacy persisted users lack
+                    # this field — default to ``"default"`` so single-
+                    # tenant on-prem deploys keep working unchanged.
+                    tenant_id=user_data.get("tenant_id", "default") or "default",
                 )
                 self._users[user.user_id] = user
                 self._username_index[user.username.lower()] = user.user_id
@@ -865,6 +893,7 @@ class UserStore:
                         "password_expires_days": user.password_expires_days,
                         "max_concurrent_sessions": user.max_concurrent_sessions,
                         "active_session_count": user.active_session_count,
+                        "tenant_id": user.tenant_id,
                     }
                 )
 
@@ -882,6 +911,7 @@ class UserStore:
         password: str,
         roles: set[Role] | None = None,
         permissions: set[Permission] | None = None,
+        tenant_id: str = "default",
     ) -> User:
         """
         Create a new user.
@@ -892,6 +922,8 @@ class UserStore:
             password: Plain text password.
             roles: User's roles.
             permissions: Direct permissions.
+            tenant_id: Tenant binding (R1.2). Defaults to ``"default"`` —
+                single-tenant on-prem deploys leave this alone.
 
         Returns:
             Created user.
@@ -913,6 +945,7 @@ class UserStore:
             password_hash=self._password_manager.hash_password(password),
             roles=roles or {Role.VIEWER},
             permissions=permissions or set(),
+            tenant_id=tenant_id or "default",
         )
 
         with self._lock:

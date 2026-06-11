@@ -13,7 +13,6 @@ the same session.
 
 from __future__ import annotations
 
-import os
 from unittest.mock import patch
 
 import pytest
@@ -550,6 +549,18 @@ class TestWebhookAPIRoutes:
         from src.api.routes.webhooks import router, set_store
 
         app = FastAPI()
+
+        # The webhooks router now carries a router-scoped auth gate
+        # (R1.7 — Depends(require_permission(API_WEBHOOK))). These
+        # tests exercise the route LOGIC, not the auth surface, so
+        # seed ``request.state.permissions`` with the required perm
+        # via a tiny middleware. The gate itself is tested in
+        # ``tests/security/test_route_auth_gates.py``.
+        @app.middleware("http")
+        async def _bypass_perm_for_logic_tests(request, call_next):  # type: ignore[no-untyped-def]
+            request.state.permissions = ["api:webhook"]
+            return await call_next(request)
+
         app.include_router(router)
         self.store = WebhookStore()
         set_store(self.store)

@@ -73,6 +73,21 @@ def _make_mock_subscription(
 
 
 app = FastAPI()
+
+
+# The webhooks router carries ``Depends(require_permission(API_WEBHOOK))``
+# at router scope (P0 security fix in src/api/routes/webhooks.py). These
+# tests pre-date that change and test the route LOGIC, not the auth
+# gate. Inject a tiny middleware that seeds ``request.state.permissions``
+# with the required perm so ``require_permission`` resolves to ``None``
+# and the handler runs. Dedicated coverage of the gate itself lives in
+# ``tests/security/test_route_auth_gates.py``.
+@app.middleware("http")
+async def _bypass_perm_for_logic_tests(request, call_next):  # type: ignore[no-untyped-def]
+    request.state.permissions = ["api:webhook"]
+    return await call_next(request)
+
+
 app.include_router(router)
 client = TestClient(app)
 

@@ -19,7 +19,7 @@ agent instance to return canned ``(payload, trace)`` tuples.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -145,6 +145,33 @@ class TestExtractorPass1Agent:
         kwargs = send.call_args.kwargs
         assert kwargs["role"] is VLMRole.PRIMARY
 
+    def test_retry_path_does_not_clobber_new_pass1_result(self) -> None:
+        """Regression for the ``**set_status(state, ...)`` spread bug.
+
+        On a retry path, ``state["pass1_result"]`` may already carry a
+        stale payload from the previous attempt. The agent must overwrite
+        it with the freshly-extracted result, not silently revert to the
+        stale value. The original implementation spread the full
+        ``set_status`` return into the updates dict, which (because
+        Python dict literals resolve duplicate keys later-wins) would
+        clobber the just-written ``pass1_result`` with the *old* one.
+        """
+        agent = ExtractorPass1Agent(client=_mock_client())
+        agent.send_vision_request_with_schema = MagicMock(
+            return_value=({"fields": {"new_field": "fresh_value"}}, _trace()),
+        )
+        state = _make_state(num_pages=1)
+        # Pre-seed a stale prior-attempt result. The fix must overwrite it.
+        state["pass1_result"] = {
+            1: {"fields": {"old_field": "stale_value"}},
+        }
+        out = agent.process(state)
+        # New value wins; stale value gone.
+        assert out["pass1_result"][1]["fields"] == {"new_field": "fresh_value"}
+        assert "old_field" not in out["pass1_result"][1]["fields"]
+        # Status fragment still applied.
+        assert out["status"] == "extracting"
+
 
 # ---------------------------------------------------------------------------
 # ExtractorPass2Agent
@@ -231,6 +258,47 @@ class TestExtractorPass2Agent:
 
         out = agent.process(_make_state(num_pages=2))
         assert "_pass2_error" in out["pass2_result"][1]
+
+    def test_retry_path_does_not_clobber_new_pass2_result(self) -> None:
+        """Regression for the ``**set_status(state, ...)`` spread bug.
+
+        Same fix as Pass 1: on a retry, ``state["pass2_result"]`` may
+        already carry a stale payload. The agent must overwrite it.
+        """
+        agent = ExtractorPass2Agent(client=_mock_client())
+        agent.send_vision_request_with_schema = MagicMock(
+            return_value=(
+                {
+                    "fields": {
+                        "fresh_field": {
+                            "value": "fresh",
+                            "confidence": 0.9,
+                            "bbox": [0.1, 0.1, 0.2, 0.2],
+                        },
+                    },
+                },
+                _trace(),
+            ),
+        )
+        state = _make_state(num_pages=1)
+        # Pre-seed a stale prior-attempt result.
+        state["pass2_result"] = {
+            1: {
+                "fields": {
+                    "old_field": {
+                        "value": "stale",
+                        "confidence": 0.5,
+                        "bbox": [0.5, 0.5, 0.6, 0.6],
+                    },
+                },
+            },
+        }
+        out = agent.process(state)
+        # New value wins; stale value gone.
+        fields = out["pass2_result"][1]["fields"]
+        assert "fresh_field" in fields
+        assert "old_field" not in fields
+        assert out["status"] == "extracting"
 
 
 # ---------------------------------------------------------------------------

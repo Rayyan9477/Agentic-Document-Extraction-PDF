@@ -242,7 +242,22 @@ class WebhookDLQ:
         if self._memory_conn is not None:
             yield self._memory_conn
             return
-        conn = sqlite3.connect(self._db_path, isolation_level=None, check_same_thread=False)
+        # NB: ``isolation_level="DEFERRED"`` (NOT ``None``). ``None`` puts
+        # sqlite3 into autocommit mode — every statement commits
+        # immediately and the explicit ``conn.commit()`` calls scattered
+        # through this module become no-ops. With autocommit on,
+        # multi-statement operations like ``reschedule_failed_attempt``
+        # (SELECT-then-UPDATE) and the poison-detection check-then-disable
+        # have NO transactional atomicity, so two Celery workers racing
+        # on the same entry can both bump ``attempts`` to N+1 instead of
+        # N+2. ``DEFERRED`` is the SQLite default — BEGIN fires on the
+        # first write inside the ``with self._lock`` block, and the
+        # later ``conn.commit()`` calls become real transaction ends.
+        conn = sqlite3.connect(
+            self._db_path,
+            isolation_level="DEFERRED",
+            check_same_thread=False,
+        )
         conn.row_factory = sqlite3.Row
         try:
             yield conn

@@ -213,3 +213,73 @@ class TestEntrySerialization:
         assert d["delivered_at"] is None
         assert d["dead_at"] is None
         assert d["status"] == "pending"
+
+
+class TestSqliteIsolation:
+    """Regression: ``_connect`` must use DEFERRED isolation, not autocommit.
+
+    With ``isolation_level=None`` (autocommit) every statement commits
+    immediately and the explicit ``conn.commit()`` calls scattered through
+    the module become no-ops — multi-statement operations like
+    ``reschedule_failed_attempt`` (SELECT-then-UPDATE) lose their atomicity.
+    The fix is to use ``isolation_level="DEFERRED"`` so the BEGIN fires at
+    the first write and the explicit commits become real transaction ends.
+    """
+
+    def test_connect_uses_deferred_isolation(self, file_dlq: WebhookDLQ) -> None:
+        # Skip in-memory DLQ — its singleton connection doesn't exercise
+        # the on-disk ``sqlite3.connect`` codepath we want to assert on.
+        with file_dlq._connect() as conn:
+            assert conn.isolation_level == "DEFERRED", (
+                "DLQ SQLite handle must use DEFERRED isolation. "
+                f"Got: {conn.isolation_level!r} (None = autocommit = bug)"
+            )
+
+    def test_concurrent_reschedule_no_lost_updates(self, tmp_path) -> None:
+        """Threaded race against a single DLQ row.
+
+        Two threads each call ``reschedule_failed_attempt`` on the same
+        entry. With ``DEFERRED`` isolation + the per-instance threading
+        lock, the SELECT-then-UPDATE pair is serialised within the
+        process and both attempts land — final ``attempts`` count == 3
+        (1 initial + 2 bumps). With autocommit it could be 2 (last bump
+        loses).
+        """
+        import threading
+
+        dlq = WebhookDLQ(
+            db_path=tmp_path / "race.db",
+            max_attempts=10,
+            backoff_base_seconds=1,
+        )
+        entry_id = dlq.enqueue_failed(
+            subscription_id="sub-race",
+            payload={"k": "v"},
+            last_error="initial",
+            attempts=1,
+        )
+
+        results: list[bool] = []
+
+        def bump() -> None:
+            rescheduled = dlq.reschedule_failed_attempt(
+                entry_id=entry_id, last_error="race"
+            )
+            results.append(rescheduled)
+
+        t1 = threading.Thread(target=bump)
+        t2 = threading.Thread(target=bump)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+        # Both bumps succeeded (entry not dead yet).
+        assert results == [True, True]
+        # Final attempts must reflect both bumps (initial 1 → 3).
+        entry = dlq.get(entry_id)
+        assert entry is not None
+        assert entry.attempts == 3, (
+            f"Expected 3 attempts after 2 bumps; got {entry.attempts}. "
+            "If 2, the per-statement autocommit lost an update."
+        )

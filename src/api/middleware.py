@@ -642,6 +642,19 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
                 request.state.username = payload.username
                 request.state.roles = payload.roles
                 request.state.permissions = payload.permissions
+                # R1.2: surface the full claim dict and the resolved
+                # tenant_id so ``TenantResolverMiddleware`` can route
+                # per-tenant state from a server-issued claim rather
+                # than relying on a client-supplied header.
+                # ``getattr`` for ``tenant_id`` keeps the path resilient
+                # if a legacy token (no tenant_id claim) was decoded —
+                # ``TokenPayload.from_dict`` already defaults to
+                # ``"default"`` in that case, but the defensive read
+                # documents intent at the call site.
+                request.state.user_claims = payload.to_dict()
+                request.state.tenant_id = getattr(
+                    payload, "tenant_id", "default"
+                ) or "default"
         except TokenExpiredError:
             return JSONResponse(
                 status_code=401,
