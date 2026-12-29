@@ -1,33 +1,42 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/store/authStore';
 import { authApi, getAccessToken } from '@/lib/api';
 import type { User } from '@/types/api';
 
 export function useAuth() {
+  const queryClient = useQueryClient();
   const { user, isAuthenticated, isLoading, setUser, setLoading, logout } = useAuthStore();
+  const [hasMounted, setHasMounted] = useState(false);
+  const accessToken = hasMounted ? getAccessToken() : null;
+
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
 
   // Fetch current user on mount if token exists
-  const { data, isLoading: queryLoading, error } = useQuery<User>({
+  const { data, error } = useQuery<User>({
     queryKey: ['auth', 'currentUser'],
     queryFn: () => authApi.getCurrentUser(),
-    enabled: !!getAccessToken() && !user,
+    enabled: !!accessToken && !user,
     retry: false,
     staleTime: 5 * 60 * 1000, // 5 minutes
   });
+  const isCheckingSession = !!accessToken && !user && !error;
 
   useEffect(() => {
-    if (data) {
-      setUser(data);
-    } else if (error) {
-      logout();
-    } else if (!getAccessToken()) {
+    if (!hasMounted) return;
+    if (!accessToken) {
       setLoading(false);
+    } else if (!user && error) {
+      logout();
+    } else if (!user && data) {
+      setUser(data);
     }
-  }, [data, error, setUser, logout, setLoading]);
+  }, [hasMounted, accessToken, user, data, error, setUser, logout, setLoading]);
 
   const handleLogout = async () => {
     try {
@@ -36,13 +45,14 @@ export function useAuth() {
       // Ignore errors during logout
     } finally {
       logout();
+      queryClient.clear();
     }
   };
 
   return {
-    user,
-    isAuthenticated,
-    isLoading: isLoading || queryLoading,
+    user: hasMounted ? user : null,
+    isAuthenticated: hasMounted && isAuthenticated,
+    isLoading: !hasMounted || isLoading || isCheckingSession,
     logout: handleLogout,
   };
 }

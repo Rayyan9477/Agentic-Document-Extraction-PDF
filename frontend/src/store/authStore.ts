@@ -1,17 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { User } from '@/types/api';
-
-// Token storage keys (must match api.ts)
-const ACCESS_TOKEN_KEY = 'access_token';
-const REFRESH_TOKEN_KEY = 'refresh_token';
-
-const clearAllAuthTokens = (): void => {
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem(ACCESS_TOKEN_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
-  }
-};
+import { clearBrowserSession, getAccessToken, getRefreshToken } from '@/lib/browserSession';
 
 interface AuthState {
   user: User | null;
@@ -45,7 +35,7 @@ export const useAuthStore = create<AuthState>()(
         // SECURITY FIX: Clear tokens FIRST (synchronously) to prevent
         // race condition where user state is null but tokens still exist.
         // This ensures auth state and token state are always consistent.
-        clearAllAuthTokens();
+        clearBrowserSession();
 
         // Then clear store state
         set({
@@ -66,8 +56,8 @@ export const useAuthStore = create<AuthState>()(
         // On rehydrate, verify tokens exist if user is authenticated
         if (state?.isAuthenticated) {
           if (typeof window !== 'undefined') {
-            const hasAccessToken = !!localStorage.getItem(ACCESS_TOKEN_KEY);
-            const hasRefreshToken = !!localStorage.getItem(REFRESH_TOKEN_KEY);
+            const hasAccessToken = !!getAccessToken();
+            const hasRefreshToken = !!getRefreshToken();
 
             // If state says authenticated but no tokens, force logout
             if (!hasAccessToken && !hasRefreshToken) {

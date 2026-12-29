@@ -19,6 +19,17 @@ from src.validation.calibration import CalibrationPoint, PartitionedCalibrator
 
 
 class TestRateLimiterBurst:
+    def test_signup_and_login_have_independent_buckets(self) -> None:
+        limiter = RateLimiter()
+        signup = "/api/v1/auth/signup"
+        login = "/api/v1/auth/login"
+        limiter.set_endpoint_limit(signup, rpm=3, burst=1)
+        limiter.set_endpoint_limit(login, rpm=5, burst=2)
+
+        assert limiter.is_allowed("client", signup)[0]
+        assert not limiter.is_allowed("client", signup)[0]
+        assert limiter.is_allowed("client", login)[0]
+
     def test_burst_allows_exactly_burst_count(self) -> None:
         limiter = RateLimiter(default_rpm=60, burst_size=3)
         limiter.set_tenant_limit("t", rpm=60, burst=3)

@@ -19,24 +19,26 @@ import type {
   User,
   WorkerStatus,
 } from '@/types/api';
+import {
+  clearBrowserSession, getAccessToken, getBrowserSession, isCurrentBrowserSession,
+  replaceSessionTokens, startBrowserSession, type BrowserSession,
+} from '@/lib/browserSession';
+import { useAuthStore } from '@/store/authStore';
+
+export { getAccessToken } from '@/lib/browserSession';
 
 const configuredUrl = (process.env.NEXT_PUBLIC_API_URL || '/api').replace(/\/+$/, '');
 const apiBase = configuredUrl.endsWith('/api/v1')
   ? configuredUrl
   : `${configuredUrl}${configuredUrl.endsWith('/api') ? '/v1' : '/api/v1'}`;
 
-const accessTokenKey = 'access_token';
-const refreshTokenKey = 'refresh_token';
+const pendingRefreshes = new Map<string, Promise<void>>();
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string) {
     super(message);
     this.name = 'ApiError';
   }
-}
-
-export function getAccessToken(): string | null {
-  return typeof window === 'undefined' ? null : window.localStorage.getItem(accessTokenKey);
 }
 
 export function apiUrl(path: string): string {
@@ -53,40 +55,71 @@ type RequestOptions = {
   authenticated?: boolean;
 };
 
-async function requestResponse(path: string, options: RequestOptions = {}): Promise<Response> {
-  const { method = 'GET', body, authenticated = true } = options;
-  const headers = new Headers({ Accept: 'application/json' });
-  const token = authenticated ? getAccessToken() : null;
-  if (token) headers.set('Authorization', `Bearer ${token}`);
-  if (authenticated && method !== 'GET' && typeof document !== 'undefined') {
-    const csrfCookie = document.cookie.split('; ').find((cookie) => cookie.startsWith('csrf_token='));
-    if (csrfCookie) headers.set('X-CSRF-Token', csrfCookie.slice('csrf_token='.length));
-  }
-
-  let requestBody: BodyInit | undefined;
-  if (body instanceof FormData) {
-    requestBody = body;
-  } else if (body) {
-    headers.set('Content-Type', 'application/json');
-    requestBody = JSON.stringify(body);
-  }
-
-  const response = await fetch(apiUrl(path), {
-    method,
-    headers,
-    body: requestBody,
-    credentials: 'include',
-    cache: 'no-store',
-  });
-
+async function requireSuccessfulResponse(response: Response) {
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     const detail = error?.detail;
     const message = typeof detail === 'string' ? detail : detail?.message ?? error?.message;
     throw new ApiError(response.status, message || `Request failed (HTTP ${response.status})`);
   }
-
   return response;
+}
+
+function refreshSession(session: BrowserSession) {
+  const pending = pendingRefreshes.get(session.id);
+  if (pending) return pending;
+
+  const refresh = async () => {
+    if (!isCurrentBrowserSession(session)) return;
+    const response = await fetch(apiUrl('/auth/refresh'), {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: session.refreshToken }),
+      // This flow uses browser-stored bearer tokens. A late response must not reset a cleared session cookie.
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+    if (response.status === 401) {
+      if (isCurrentBrowserSession(session)) useAuthStore.getState().logout();
+      return;
+    }
+    const tokens: LoginResponse = await (await requireSuccessfulResponse(response)).json();
+    replaceSessionTokens(session, tokens);
+  };
+
+  // Refresh tokens rotate. Requests in this tab share one refresh, and browser locks coordinate across tabs.
+  const refreshing = Promise.resolve(navigator.locks ? navigator.locks.request('veridoc-auth-refresh', refresh) : refresh())
+    .finally(() => pendingRefreshes.delete(session.id));
+  pendingRefreshes.set(session.id, refreshing);
+  return refreshing;
+}
+
+async function requestResponse(path: string, options: RequestOptions = {}): Promise<Response> {
+  const { method = 'GET', body, authenticated = true } = options;
+  const session = authenticated && path !== '/auth/logout' ? getBrowserSession() : null;
+  const form = body instanceof FormData;
+  const requestBody = form ? body : body && JSON.stringify(body);
+
+  function send(token: string | null) {
+    const headers = new Headers({ Accept: 'application/json' });
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    if (body && !form) headers.set('Content-Type', 'application/json');
+    if (authenticated && method !== 'GET' && typeof document !== 'undefined') {
+      const csrfCookie = document.cookie.split('; ').find((cookie) => cookie.startsWith('csrf_token='));
+      if (csrfCookie) headers.set('X-CSRF-Token', csrfCookie.slice('csrf_token='.length));
+    }
+    return fetch(apiUrl(path), { method, headers, body: requestBody, credentials: 'include', cache: 'no-store' });
+  }
+
+  let response = await send(authenticated ? session?.accessToken ?? getAccessToken() : null);
+  if (response.status === 401 && session) {
+    await refreshSession(session);
+    const refreshed = getBrowserSession();
+    if (refreshed?.id === session.id && refreshed.accessToken !== session.accessToken) {
+      response = await send(refreshed.accessToken);
+    }
+  }
+  return requireSuccessfulResponse(response);
 }
 
 export async function requestJson<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -98,8 +131,7 @@ export const authApi = {
     const tokens = await requestJson<LoginResponse>('/auth/login', {
       method: 'POST', body: credentials, authenticated: false,
     });
-    window.localStorage.setItem(accessTokenKey, tokens.access_token);
-    window.localStorage.setItem(refreshTokenKey, tokens.refresh_token);
+    startBrowserSession(tokens);
     return tokens;
   },
 
@@ -115,8 +147,7 @@ export const authApi = {
     try {
       await requestJson('/auth/logout', { method: 'POST' });
     } finally {
-      window.localStorage.removeItem(accessTokenKey);
-      window.localStorage.removeItem(refreshTokenKey);
+      clearBrowserSession();
     }
   },
 };

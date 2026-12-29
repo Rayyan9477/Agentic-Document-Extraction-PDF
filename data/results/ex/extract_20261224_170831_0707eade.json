@@ -1,0 +1,1033 @@
+{
+  "pdf_path": "C:\\Users\\MABDUL~1\\AppData\\Local\\Temp\\doc_uploads\\3f8291cec5eb4da4949945fcd2ba02c0_sample_invoice.pdf",
+  "pdf_hash": "2e9f38204556b67acfccf40ab4851c64bdcc0cd9461c30dfb7033d751565555e",
+  "custom_schema": null,
+  "processing_id": "extract_20261224_170831_0707eade",
+  "layout_analyses": [
+    {
+      "layout_type": "invoice",
+      "layout_confidence": 0.98,
+      "regions": [
+        {
+          "region_id": "header_region",
+          "region_type": "header",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 1.0,
+            "height": 0.15
+          },
+          "description": "Top section containing company name, email, invoice title, and invoice number"
+        },
+        {
+          "region_id": "billing_to_section",
+          "region_type": "form",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.15,
+            "width": 1.0,
+            "height": 0.35
+          },
+          "description": "Bill to section with company name, email, and contact information"
+        },
+        {
+          "region_id": "invoice_date_section",
+          "region_type": "form",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.35,
+            "width": 1.0,
+            "height": 0.15
+          },
+          "description": "Invoice date field with date value"
+        },
+        {
+          "region_id": "due_date_section",
+          "region_type": "form",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.35,
+            "width": 1.0,
+            "height": 0.15
+          },
+          "description": "Due date field with date value"
+        },
+        {
+          "region_id": "currency_section",
+          "region_type": "form",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.35,
+            "width": 1.0,
+            "height": 0.15
+          },
+          "description": "Currency field with currency value"
+        },
+        {
+          "region_id": "table_region",
+          "region_type": "table",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.35,
+            "width": 1.0,
+            "height": 0.45
+          },
+          "description": "Main data table with columns for Description, Qty, Unit price, Amount"
+        },
+        {
+          "region_id": "subtotal_section",
+          "region_type": "form",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.45,
+            "width": 1.0,
+            "height": 0.15
+          },
+          "description": "Subtotal field with monetary value"
+        },
+        {
+          "region_id": "sales_tax_section",
+          "region_type": "form",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.45,
+            "width": 1.0,
+            "height": 0.15
+          },
+          "description": "Sales tax field with percentage and value"
+        },
+        {
+          "region_id": "total_due_section",
+          "region_type": "form",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.45,
+            "width": 1.0,
+            "height": 0.15
+          },
+          "description": "Total due field with monetary value in dark green box"
+        },
+        {
+          "region_id": "footer_region",
+          "region_type": "footer",
+          "bounding_box": {
+            "x": 0.0,
+            "y": 0.85,
+            "width": 1.0,
+            "height": 0.15
+          },
+          "description": "Footer section with disclaimer text"
+        }
+      ],
+      "column_count": 4,
+      "reading_order": "top-to-bottom, left-to-right",
+      "visual_separators": [
+        "horizontal_lines",
+        "boxes"
+      ],
+      "density_estimate": "moderate",
+      "estimated_field_count": 18,
+      "has_pre_printed_structure": true,
+      "has_handwritten_content": false,
+      "alignment_style": "grid-aligned",
+      "spacing_quality": "normal",
+      "visual_marks": [],
+      "vlm_observations": "This is a clean, professional invoice document with a clear hierarchical structure. The layout uses a header section at the top containing company information and invoice details, followed by a billing-to section, then a main table with four columns for itemized data, and finally a footer section. The document uses horizontal lines to separate major sections and boxes to highlight totals. There are no visual marks like checkboxes, ticks, or handwritten content visible. The spacing appears balanced and the grid alignment is consistent throughout the document.",
+      "extraction_difficulty": "easy",
+      "recommended_strategy": "form_extraction",
+      "page_number": 1,
+      "analysis_time_ms": 98988
+    }
+  ],
+  "component_maps": [
+    {
+      "tables": [
+        {
+          "table_id": "table_1",
+          "location": {
+            "x": 0.09,
+            "y": 0.29,
+            "width": 0.82,
+            "height": 0.35
+          },
+          "row_count": 5,
+          "column_count": 4,
+          "has_header_row": true,
+          "has_row_numbers": false,
+          "cell_borders_visible": true,
+          "cell_separation_method": "borders|spacing",
+          "column_labels": [
+            "Description",
+            "Qty",
+            "Unit price",
+            "Amount"
+          ],
+          "description": "Billing line items table with 4 columns",
+          "complexity": "simple",
+          "confidence": 0.95
+        }
+      ],
+      "forms": [],
+      "key_value_pairs": [
+        {
+          "pair_id": "kv_1",
+          "key_text": "Invoice date",
+          "key_location": {
+            "x": 0.6,
+            "y": 0.18,
+            "width": 0.15,
+            "height": 0.02
+          },
+          "value_location": {
+            "x": 0.82,
+            "y": 0.18,
+            "width": 0.18,
+            "height": 0.02
+          },
+          "separator_type": "line",
+          "value_type_hint": "date",
+          "confidence": 0.95
+        },
+        {
+          "pair_id": "kv_2",
+          "key_text": "Due date",
+          "key_location": {
+            "x": 0.6,
+            "y": 0.21,
+            "width": 0.15,
+            "height": 0.02
+          },
+          "value_location": {
+            "x": 0.82,
+            "y": 0.21,
+            "width": 0.18,
+            "height": 0.02
+          },
+          "separator_type": "line",
+          "value_type_hint": "date",
+          "confidence": 0.95
+        },
+        {
+          "pair_id": "kv_3",
+          "key_text": "Currency",
+          "key_location": {
+            "x": 0.6,
+            "y": 0.24,
+            "width": 0.15,
+            "height": 0.02
+          },
+          "value_location": {
+            "x": 0.82,
+            "y": 0.24,
+            "width": 0.18,
+            "height": 0.02
+          },
+          "separator_type": "line",
+          "value_type_hint": "currency",
+          "confidence": 0.95
+        },
+        {
+          "pair_id": "kv_4",
+          "key_text": "Invoice number",
+          "key_location": {
+            "x": 0.75,
+            "y": 0.11,
+            "width": 0.15,
+            "height": 0.02
+          },
+          "value_location": {
+            "x": 0.88,
+            "y": 0.11,
+            "width": 0.12,
+            "height": 0.02
+          },
+          "separator_type": "line",
+          "value_type_hint": "code",
+          "confidence": 0.95
+        }
+      ],
+      "visual_marks": [],
+      "special_elements": [
+        {
+          "element_id": "elem_1",
+          "element_type": "logo",
+          "location": {
+            "x": 0.08,
+            "y": 0.05,
+            "width": 0.15,
+            "height": 0.08
+          },
+          "description": "Teal horizontal line logo in top left",
+          "confidence": 0.95
+        },
+        {
+          "element_id": "elem_2",
+          "element_type": "logo",
+          "location": {
+            "x": 0.75,
+            "y": 0.05,
+            "width": 0.15,
+            "height": 0.08
+          },
+          "description": "Teal text logo 'Invoice' in top right",
+          "confidence": 0.95
+        }
+      ],
+      "has_tabular_data": true,
+      "has_form_fields": false,
+      "has_narrative_text": false,
+      "has_checkboxes": false,
+      "has_signatures": false,
+      "has_handwriting": false,
+      "component_count": 10,
+      "extraction_order": [
+        "header_info",
+        "invoice_details",
+        "billing_info",
+        "line_items_table",
+        "totals"
+      ],
+      "challenging_regions": [],
+      "suggested_extraction_strategies": {
+        "tables": "row_by_row_with_headers",
+        "forms": "field_by_field_with_labels",
+        "checkboxes": "visual_state_detection",
+        "key_value_pairs": "spatial_association"
+      },
+      "vlm_notes": "Clean invoice document with clear hierarchical structure. Extracted 1 table (line items), 4 key-value pairs (invoice details), 2 special elements (logo marks). No form fields, checkboxes, signatures, or handwritten content detected. All text is clearly legible with high confidence.",
+      "page_number": 1,
+      "detection_time_ms": 219732
+    }
+  ],
+  "adaptive_schema": {
+    "schema_id": "fallback_8dea40b6cf7791ac",
+    "document_type_description": "Unknown document type (fallback schema)",
+    "field_groups": [
+      {
+        "group_name": "all_fields",
+        "field_names": [
+          "invoice_date",
+          "due_date",
+          "currency",
+          "invoice_number"
+        ],
+        "group_type": "custom",
+        "extraction_strategy": "best_effort",
+        "component_ids": []
+      }
+    ],
+    "fields": [
+      {
+        "field_name": "invoice_date",
+        "display_name": "Invoice date",
+        "field_type": "date",
+        "description": "Key-value: Invoice date",
+        "source_component_id": "kv_1",
+        "location_hint": "",
+        "required": false,
+        "confidence_threshold": 0.7,
+        "validation_hints": [],
+        "examples": []
+      },
+      {
+        "field_name": "due_date",
+        "display_name": "Due date",
+        "field_type": "date",
+        "description": "Key-value: Due date",
+        "source_component_id": "kv_2",
+        "location_hint": "",
+        "required": false,
+        "confidence_threshold": 0.7,
+        "validation_hints": [],
+        "examples": []
+      },
+      {
+        "field_name": "currency",
+        "display_name": "Currency",
+        "field_type": "currency",
+        "description": "Key-value: Currency",
+        "source_component_id": "kv_3",
+        "location_hint": "",
+        "required": false,
+        "confidence_threshold": 0.7,
+        "validation_hints": [],
+        "examples": []
+      },
+      {
+        "field_name": "invoice_number",
+        "display_name": "Invoice number",
+        "field_type": "code",
+        "description": "Key-value: Invoice number",
+        "source_component_id": "kv_4",
+        "location_hint": "",
+        "required": false,
+        "confidence_threshold": 0.7,
+        "validation_hints": [],
+        "examples": []
+      }
+    ],
+    "total_field_count": 4,
+    "overall_strategy": "adaptive",
+    "component_strategies": {},
+    "suggested_validations": {},
+    "cross_field_relationships": [],
+    "high_confidence_fields": [],
+    "optional_fields": [
+      "invoice_date",
+      "due_date",
+      "currency",
+      "invoice_number"
+    ],
+    "vlm_reasoning": "VLM schema generation failed, using fallback based on detected components",
+    "schema_confidence": 0.3,
+    "generation_time_ms": 0
+  },
+  "use_adaptive_extraction": true,
+  "analysis": {},
+  "selected_schema_name": "",
+  "document_type": "",
+  "page_extractions": [
+    {
+      "page_number": 1,
+      "pass1_raw": {
+        "page_number": 1,
+        "extraction_pass": 2,
+        "fields": {
+          "invoice_date": {
+            "value": "2026-12-24",
+            "confidence": 0.99,
+            "location": "Top right section, under 'Invoice' header",
+            "bbox": {
+              "x": 0.6,
+              "y": 0.18,
+              "w": 0.25,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "due_date": {
+            "value": "2027-01-23",
+            "confidence": 0.99,
+            "location": "Top right section, under 'Invoice' header, below invoice date",
+            "bbox": {
+              "x": 0.6,
+              "y": 0.21,
+              "w": 0.25,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "currency": {
+            "value": "USD",
+            "confidence": 0.99,
+            "location": "Top right section, under 'Invoice' header, below due date",
+            "bbox": {
+              "x": 0.6,
+              "y": 0.24,
+              "w": 0.25,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "invoice_number": {
+            "value": "INV-TEST-1042",
+            "confidence": 0.99,
+            "location": "Top right section, under 'Invoice' header, below invoice date",
+            "bbox": {
+              "x": 0.6,
+              "y": 0.27,
+              "w": 0.25,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "subtotal": {
+            "value": "$200.00",
+            "confidence": 0.99,
+            "location": "Below the itemized table, aligned with Amount column",
+            "bbox": {
+              "x": 0.6,
+              "y": 0.51,
+              "w": 0.25,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "sales_tax": {
+            "value": "$16.00",
+            "confidence": 0.99,
+            "location": "Below subtotal, aligned with Amount column",
+            "bbox": {
+              "x": 0.6,
+              "y": 0.54,
+              "w": 0.25,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "total_due": {
+            "value": "$216.00",
+            "confidence": 0.99,
+            "location": "Bottom right, in a dark green box labeled 'Total due'",
+            "bbox": {
+              "x": 0.6,
+              "y": 0.58,
+              "w": 0.25,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          }
+        },
+        "extraction_notes": "All fields were successfully extracted with high confidence. The invoice structure is clear, with all values (dates, currency, invoice number) in the top right and all financial data in the center. No visual marks or handwritten notes were detected.",
+        "uncertain_fields": [],
+        "component_extractions": {
+          "table_1": [
+            {
+              "row": 0,
+              "description": "Recycled notebooks",
+              "qty": "12",
+              "unit_price": "$7.50",
+              "amount": "$90.00"
+            },
+            {
+              "row": 1,
+              "description": "Archival ink sets",
+              "qty": "3",
+              "unit_price": "$24.00",
+              "amount": "$72.00"
+            },
+            {
+              "row": 2,
+              "description": "Desktop organizer",
+              "qty": "2",
+              "unit_price": "$19.00",
+              "amount": "$38.00"
+            }
+          ]
+        }
+      },
+      "pass2_raw": {
+        "page_number": 1,
+        "extraction_pass": 2,
+        "fields": {
+          "invoice_date": {
+            "value": "2026-12-24",
+            "confidence": 0.99,
+            "location": "Top right section, under 'Invoice' label",
+            "bbox": {
+              "x": 0.61,
+              "y": 0.18,
+              "w": 0.21,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "due_date": {
+            "value": "2027-01-23",
+            "confidence": 0.99,
+            "location": "Top right section, under 'Due date' label",
+            "bbox": {
+              "x": 0.61,
+              "y": 0.21,
+              "w": 0.21,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "currency": {
+            "value": "USD",
+            "confidence": 0.99,
+            "location": "Top right section, under 'Currency' label",
+            "bbox": {
+              "x": 0.61,
+              "y": 0.24,
+              "w": 0.21,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          },
+          "invoice_number": {
+            "value": "INV-TEST-1042",
+            "confidence": 0.99,
+            "location": "Top right section, under 'Invoice' label",
+            "bbox": {
+              "x": 0.61,
+              "y": 0.12,
+              "w": 0.19,
+              "h": 0.03
+            },
+            "component_type": "key_value",
+            "visual_marks": []
+          }
+        },
+        "extraction_notes": "All fields extracted with high confidence. Invoice details are clearly positioned in the top right quadrant. No handwritten annotations or unclear text detected.",
+        "uncertain_fields": [],
+        "component_extractions": {
+          "table_1": [
+            {
+              "row": 1,
+              "description": "Recycled notebooks",
+              "qty": 12,
+              "unit_price": "$7.50",
+              "amount": "$90.00"
+            },
+            {
+              "row": 2,
+              "description": "Archival ink sets",
+              "qty": 3,
+              "unit_price": "$24.00",
+              "amount": "$72.00"
+            },
+            {
+              "row": 3,
+              "description": "Desktop organizer",
+              "qty": 2,
+              "unit_price": "$19.00",
+              "amount": "$38.00"
+            }
+          ]
+        }
+      },
+      "merged_fields": {
+        "subtotal": {
+          "field_name": "subtotal",
+          "value": "$200.00",
+          "confidence": 0.792,
+          "confidence_level": "medium",
+          "pass1_value": "$200.00",
+          "pass2_value": null,
+          "passes_agree": false,
+          "location_hint": "Below the itemized table, aligned with Amount column",
+          "validation_passed": true,
+          "validation_errors": [],
+          "source_page": 1,
+          "is_hallucination_flag": false,
+          "bbox": {
+            "x": 0.6,
+            "y": 0.51,
+            "width": 0.25,
+            "height": 0.03,
+            "page": 1,
+            "pixel_x": 0,
+            "pixel_y": 0,
+            "pixel_width": 0,
+            "pixel_height": 0
+          }
+        },
+        "total_due": {
+          "field_name": "total_due",
+          "value": "$216.00",
+          "confidence": 0.792,
+          "confidence_level": "medium",
+          "pass1_value": "$216.00",
+          "pass2_value": null,
+          "passes_agree": false,
+          "location_hint": "Bottom right, in a dark green box labeled 'Total due'",
+          "validation_passed": true,
+          "validation_errors": [],
+          "source_page": 1,
+          "is_hallucination_flag": false,
+          "bbox": {
+            "x": 0.6,
+            "y": 0.58,
+            "width": 0.25,
+            "height": 0.03,
+            "page": 1,
+            "pixel_x": 0,
+            "pixel_y": 0,
+            "pixel_width": 0,
+            "pixel_height": 0
+          }
+        },
+        "currency": {
+          "field_name": "currency",
+          "value": "USD",
+          "confidence": 0.99,
+          "confidence_level": "high",
+          "pass1_value": "USD",
+          "pass2_value": "USD",
+          "passes_agree": true,
+          "location_hint": "Top right section, under 'Invoice' header, below due date",
+          "validation_passed": true,
+          "validation_errors": [],
+          "source_page": 1,
+          "is_hallucination_flag": false,
+          "bbox": {
+            "x": 0.6,
+            "y": 0.24,
+            "width": 0.25,
+            "height": 0.03,
+            "page": 1,
+            "pixel_x": 0,
+            "pixel_y": 0,
+            "pixel_width": 0,
+            "pixel_height": 0
+          }
+        },
+        "sales_tax": {
+          "field_name": "sales_tax",
+          "value": "$16.00",
+          "confidence": 0.792,
+          "confidence_level": "medium",
+          "pass1_value": "$16.00",
+          "pass2_value": null,
+          "passes_agree": false,
+          "location_hint": "Below subtotal, aligned with Amount column",
+          "validation_passed": true,
+          "validation_errors": [],
+          "source_page": 1,
+          "is_hallucination_flag": false,
+          "bbox": {
+            "x": 0.6,
+            "y": 0.54,
+            "width": 0.25,
+            "height": 0.03,
+            "page": 1,
+            "pixel_x": 0,
+            "pixel_y": 0,
+            "pixel_width": 0,
+            "pixel_height": 0
+          }
+        },
+        "invoice_number": {
+          "field_name": "invoice_number",
+          "value": "INV-TEST-1042",
+          "confidence": 0.99,
+          "confidence_level": "high",
+          "pass1_value": "INV-TEST-1042",
+          "pass2_value": "INV-TEST-1042",
+          "passes_agree": true,
+          "location_hint": "Top right section, under 'Invoice' header, below invoice date",
+          "validation_passed": true,
+          "validation_errors": [],
+          "source_page": 1,
+          "is_hallucination_flag": false,
+          "bbox": {
+            "x": 0.6,
+            "y": 0.27,
+            "width": 0.25,
+            "height": 0.03,
+            "page": 1,
+            "pixel_x": 0,
+            "pixel_y": 0,
+            "pixel_width": 0,
+            "pixel_height": 0
+          }
+        },
+        "invoice_date": {
+          "field_name": "invoice_date",
+          "value": "2026-12-24",
+          "confidence": 0.99,
+          "confidence_level": "high",
+          "pass1_value": "2026-12-24",
+          "pass2_value": "2026-12-24",
+          "passes_agree": true,
+          "location_hint": "Top right section, under 'Invoice' header",
+          "validation_passed": true,
+          "validation_errors": [],
+          "source_page": 1,
+          "is_hallucination_flag": false,
+          "bbox": {
+            "x": 0.6,
+            "y": 0.18,
+            "width": 0.25,
+            "height": 0.03,
+            "page": 1,
+            "pixel_x": 0,
+            "pixel_y": 0,
+            "pixel_width": 0,
+            "pixel_height": 0
+          }
+        },
+        "due_date": {
+          "field_name": "due_date",
+          "value": "2027-01-23",
+          "confidence": 0.99,
+          "confidence_level": "high",
+          "pass1_value": "2027-01-23",
+          "pass2_value": "2027-01-23",
+          "passes_agree": true,
+          "location_hint": "Top right section, under 'Invoice' header, below invoice date",
+          "validation_passed": true,
+          "validation_errors": [],
+          "source_page": 1,
+          "is_hallucination_flag": false,
+          "bbox": {
+            "x": 0.6,
+            "y": 0.21,
+            "width": 0.25,
+            "height": 0.03,
+            "page": 1,
+            "pixel_x": 0,
+            "pixel_y": 0,
+            "pixel_width": 0,
+            "pixel_height": 0
+          }
+        }
+      },
+      "extraction_time_ms": 193311,
+      "vlm_calls": 2,
+      "errors": [],
+      "overall_confidence": 0.9051428571428571,
+      "agreement_rate": 0.5714285714285714
+    }
+  ],
+  "merged_extraction": {
+    "invoice_date": {
+      "value": "2026-12-24",
+      "confidence": 0.99,
+      "source_page": 1
+    },
+    "due_date": {
+      "value": "2027-01-23",
+      "confidence": 0.99,
+      "source_page": 1
+    },
+    "currency": {
+      "value": "USD",
+      "confidence": 0.99,
+      "source_page": 1
+    },
+    "invoice_number": {
+      "value": "INV-TEST-1042",
+      "confidence": 0.99,
+      "source_page": 1
+    },
+    "subtotal": {
+      "value": "$200.00",
+      "confidence": 0.792,
+      "source_page": 1
+    },
+    "total_due": {
+      "value": "$216.00",
+      "confidence": 0.792,
+      "source_page": 1
+    },
+    "sales_tax": {
+      "value": "$16.00",
+      "confidence": 0.792,
+      "source_page": 1
+    }
+  },
+  "field_metadata": {
+    "invoice_date": {
+      "field_name": "invoice_date",
+      "value": "2026-12-24",
+      "confidence": 0.99,
+      "confidence_level": "high",
+      "pass1_value": null,
+      "pass2_value": null,
+      "passes_agree": true,
+      "location_hint": "",
+      "validation_passed": true,
+      "validation_errors": [],
+      "source_page": 1,
+      "is_hallucination_flag": false
+    },
+    "due_date": {
+      "field_name": "due_date",
+      "value": "2027-01-23",
+      "confidence": 0.99,
+      "confidence_level": "high",
+      "pass1_value": null,
+      "pass2_value": null,
+      "passes_agree": true,
+      "location_hint": "",
+      "validation_passed": true,
+      "validation_errors": [],
+      "source_page": 1,
+      "is_hallucination_flag": false
+    },
+    "currency": {
+      "field_name": "currency",
+      "value": "USD",
+      "confidence": 0.99,
+      "confidence_level": "high",
+      "pass1_value": null,
+      "pass2_value": null,
+      "passes_agree": true,
+      "location_hint": "",
+      "validation_passed": true,
+      "validation_errors": [],
+      "source_page": 1,
+      "is_hallucination_flag": false
+    },
+    "invoice_number": {
+      "field_name": "invoice_number",
+      "value": "INV-TEST-1042",
+      "confidence": 0.99,
+      "confidence_level": "high",
+      "pass1_value": null,
+      "pass2_value": null,
+      "passes_agree": true,
+      "location_hint": "",
+      "validation_passed": true,
+      "validation_errors": [],
+      "source_page": 1,
+      "is_hallucination_flag": false
+    },
+    "subtotal": {
+      "field_name": "subtotal",
+      "value": "$200.00",
+      "confidence": 0.792,
+      "confidence_level": "medium",
+      "pass1_value": null,
+      "pass2_value": null,
+      "passes_agree": true,
+      "location_hint": "",
+      "validation_passed": true,
+      "validation_errors": [],
+      "source_page": 1,
+      "is_hallucination_flag": false
+    },
+    "total_due": {
+      "field_name": "total_due",
+      "value": "$216.00",
+      "confidence": 0.792,
+      "confidence_level": "medium",
+      "pass1_value": null,
+      "pass2_value": null,
+      "passes_agree": true,
+      "location_hint": "",
+      "validation_passed": true,
+      "validation_errors": [],
+      "source_page": 1,
+      "is_hallucination_flag": false
+    },
+    "sales_tax": {
+      "field_name": "sales_tax",
+      "value": "$16.00",
+      "confidence": 0.792,
+      "confidence_level": "medium",
+      "pass1_value": null,
+      "pass2_value": null,
+      "passes_agree": true,
+      "location_hint": "",
+      "validation_passed": true,
+      "validation_errors": [],
+      "source_page": 1,
+      "is_hallucination_flag": false
+    }
+  },
+  "profile_override": null,
+  "validation": {
+    "is_valid": true,
+    "overall_confidence": 0.8168,
+    "raw_confidence": null,
+    "confidence_level": "medium",
+    "field_validations": {
+      "invoice_date": true,
+      "due_date": true,
+      "currency": true,
+      "invoice_number": true,
+      "subtotal": true,
+      "total_due": true,
+      "sales_tax": true
+    },
+    "cross_field_validations": [],
+    "hallucination_flags": [],
+    "warnings": [],
+    "errors": [],
+    "requires_retry": false,
+    "requires_human_review": true,
+    "validation_time_ms": 7
+  },
+  "overall_confidence": 0.8168,
+  "confidence_level": "medium",
+  "status": "completed",
+  "current_step": "completed",
+  "retry_count": 2,
+  "max_retries": 2,
+  "errors": [],
+  "warnings": [],
+  "start_time": "2026-12-24T17:08:31.318323+00:00",
+  "end_time": "2026-12-24T18:19:34.594914+00:00",
+  "total_vlm_calls": 13,
+  "total_processing_time_ms": 4262540,
+  "final_output": {
+    "invoice_date": {
+      "value": "2026-12-24",
+      "confidence": 0.99,
+      "source_page": 1
+    },
+    "due_date": {
+      "value": "2027-01-23",
+      "confidence": 0.99,
+      "source_page": 1
+    },
+    "currency": {
+      "value": "USD",
+      "confidence": 0.99,
+      "source_page": 1
+    },
+    "invoice_number": {
+      "value": "INV-TEST-1042",
+      "confidence": 0.99,
+      "source_page": 1
+    },
+    "subtotal": {
+      "value": "$200.00",
+      "confidence": 0.792,
+      "source_page": 1
+    },
+    "total_due": {
+      "value": "$216.00",
+      "confidence": 0.792,
+      "source_page": 1
+    },
+    "sales_tax": {
+      "value": "$16.00",
+      "confidence": 0.792,
+      "source_page": 1
+    }
+  },
+  "requires_human_review": false,
+  "human_review_reason": null,
+  "document_segments": [
+    {
+      "start_page": 1,
+      "end_page": 1,
+      "document_type": "unknown",
+      "confidence": 1.0,
+      "page_count": 1,
+      "title": ""
+    }
+  ],
+  "is_multi_document": false,
+  "active_segment_index": 0,
+  "detected_tables": [
+    {
+      "page_number": 1,
+      "tables": [],
+      "table_count": 0,
+      "has_tables": false,
+      "detection_time_ms": 0,
+      "detection_method": "vlm",
+      "notes": ""
+    }
+  ],
+  "schema_proposal": null,
+  "prompt_enhancement_applied": false,
+  "session_id": "521b670ce5572c43",
+  "recovery_checkpoint": null,
+  "memory_context": null,
+  "similar_docs": [],
+  "provider_patterns": null,
+  "correction_hints": null,
+  "modality_override": [],
+  "total_processing_ms": 4263257,
+  "_storage_metadata": {
+    "stored_at": "2026-12-24T18:19:34.651901+00:00",
+    "processing_id": "extract_20261224_170831_0707eade"
+  }
+}

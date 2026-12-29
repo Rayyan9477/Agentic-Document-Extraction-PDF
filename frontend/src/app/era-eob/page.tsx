@@ -16,7 +16,7 @@ function missingValue(hidden: boolean) {
 
 function requestError(error: Error) {
   return error instanceof ApiError && error.status === 401
-    ? 'Sign out and sign back in to use ERA to EOB.'
+    ? 'Your session has expired. Sign in again to use ERA to EOB.'
     : error.message;
 }
 

@@ -1,0 +1,266 @@
+{
+  "processing_id": "extract_20261229_122710_7aa14d41",
+  "status": "completed",
+  "errors": [],
+  "pdf_path": "C:\\Users\\MABDUL~1\\AppData\\Local\\Temp\\doc_uploads\\65782e0e344b4a86bdca4710c3054b79_sample_invoice.pdf",
+  "document_type": "invoice",
+  "selected_schema_name": "invoice",
+  "start_time": "2026-12-29T12:21:57.869766+00:00",
+  "end_time": "2026-12-29T12:27:10.474243+00:00",
+  "page_count": 1,
+  "total_processing_time_ms": 312124,
+  "total_vlm_calls": 5,
+  "overall_confidence": 0.98,
+  "multi_record": {
+    "pdf_path": "C:\\Users\\MABDUL~1\\AppData\\Local\\Temp\\doc_uploads\\65782e0e344b4a86bdca4710c3054b79_sample_invoice.pdf",
+    "total_pages": 1,
+    "total_records": 1,
+    "document_type": "invoice",
+    "entity_type": "invoice",
+    "schema": {
+      "schema_id": "adaptive_invoice",
+      "entity_type": "invoice",
+      "fields": [
+        {
+          "field_name": "invoice_number",
+          "display_name": "Invoice Number",
+          "field_type": "string",
+          "description": "The unique identifier for the invoice",
+          "required": true
+        },
+        {
+          "field_name": "company_name",
+          "display_name": "Company Name",
+          "field_type": "string",
+          "description": "The name of the issuing company",
+          "required": true
+        },
+        {
+          "field_name": "company_email",
+          "display_name": "Company Email",
+          "field_type": "string",
+          "description": "The email address of the issuing company",
+          "required": true
+        },
+        {
+          "field_name": "billing_email",
+          "display_name": "Billing Email",
+          "field_type": "string",
+          "description": "The email address of the recipient",
+          "required": true
+        },
+        {
+          "field_name": "recipient_name",
+          "display_name": "Recipient Name",
+          "field_type": "string",
+          "description": "The name of the recipient",
+          "required": true
+        },
+        {
+          "field_name": "recipient_email",
+          "display_name": "Recipient Email",
+          "field_type": "string",
+          "description": "The email address of the recipient",
+          "required": true
+        },
+        {
+          "field_name": "invoice_date",
+          "display_name": "Invoice Date",
+          "field_type": "date",
+          "description": "The date the invoice was issued",
+          "required": true
+        },
+        {
+          "field_name": "due_date",
+          "display_name": "Due Date",
+          "field_type": "date",
+          "description": "The date the invoice is due for payment",
+          "required": true
+        },
+        {
+          "field_name": "currency",
+          "display_name": "Currency",
+          "field_type": "string",
+          "description": "The currency of the invoice",
+          "required": true
+        },
+        {
+          "field_name": "subtotal",
+          "display_name": "Subtotal",
+          "field_type": "number",
+          "description": "The sum of all line item amounts before tax",
+          "required": true
+        },
+        {
+          "field_name": "sales_tax",
+          "display_name": "Sales Tax",
+          "field_type": "number",
+          "description": "The amount of sales tax added to the subtotal",
+          "required": true
+        },
+        {
+          "field_name": "total_due",
+          "display_name": "Total Due",
+          "field_type": "number",
+          "description": "The final amount to be paid",
+          "required": true
+        },
+        {
+          "field_name": "items",
+          "display_name": "Items",
+          "field_type": "list",
+          "description": "List of items included in the invoice",
+          "required": true
+        }
+      ],
+      "total_field_count": 13
+    },
+    "records": [
+      {
+        "record_id": 1,
+        "page_number": 1,
+        "primary_identifier": "INV-TEST-1042",
+        "entity_type": "invoice",
+        "fields": {
+          "invoice_number": "INV-TEST-1042",
+          "invoice_date": "2026-12-24",
+          "due_date": "2027-01-23",
+          "subtotal": 200.0,
+          "total_due": 216.0,
+          "company_name": "Harbor Paper Co.",
+          "company_email": "billing@harborpaper.example",
+          "billing_email": "accounts@cedarfinch.example",
+          "recipient_name": "Cedar & Finch Studio",
+          "recipient_email": "accounts@cedarfinch.example",
+          "currency": "USD",
+          "sales_tax": 16.0,
+          "items": [
+            {
+              "description": "Recycled notebooks",
+              "quantity": 12,
+              "unit_price": 7.5,
+              "amount": 90.0
+            },
+            {
+              "description": "Archival ink sets",
+              "quantity": 3,
+              "unit_price": 24.0,
+              "amount": 72.0
+            },
+            {
+              "description": "Desktop organizer",
+              "quantity": 2,
+              "unit_price": 19.0,
+              "amount": 38.0
+            }
+          ]
+        },
+        "confidence": 0.98,
+        "extraction_time_ms": 159074,
+        "field_bboxes": {
+          "invoice_number": {
+            "x": 0.73,
+            "y": 0.15,
+            "w": 0.07,
+            "h": 0.03
+          },
+          "invoice_date": {
+            "x": 0.6,
+            "y": 0.18,
+            "w": 0.09,
+            "h": 0.03
+          },
+          "due_date": {
+            "x": 0.6,
+            "y": 0.21,
+            "w": 0.09,
+            "h": 0.03
+          },
+          "subtotal": {
+            "x": 0.6,
+            "y": 0.51,
+            "w": 0.09,
+            "h": 0.03
+          },
+          "total_due": {
+            "x": 0.6,
+            "y": 0.58,
+            "w": 0.09,
+            "h": 0.03
+          },
+          "company_name": {
+            "x": 0.08,
+            "y": 0.08,
+            "w": 0.11,
+            "h": 0.03
+          },
+          "company_email": {
+            "x": 0.08,
+            "y": 0.11,
+            "w": 0.11,
+            "h": 0.03
+          },
+          "billing_email": {
+            "x": 0.08,
+            "y": 0.14,
+            "w": 0.11,
+            "h": 0.03
+          },
+          "recipient_name": {
+            "x": 0.08,
+            "y": 0.21,
+            "w": 0.11,
+            "h": 0.03
+          },
+          "recipient_email": {
+            "x": 0.08,
+            "y": 0.24,
+            "w": 0.11,
+            "h": 0.03
+          },
+          "currency": {
+            "x": 0.88,
+            "y": 0.24,
+            "w": 0.03,
+            "h": 0.03
+          },
+          "sales_tax": {
+            "x": 0.6,
+            "y": 0.54,
+            "w": 0.03,
+            "h": 0.03
+          },
+          "items": {
+            "x": 0.0,
+            "y": 0.29,
+            "w": 0.9,
+            "h": 0.5
+          }
+        },
+        "field_provenance": null
+      }
+    ],
+    "total_processing_time_ms": 312124,
+    "total_vlm_calls": 5
+  },
+  "_job": {
+    "tenant_id": "default",
+    "user_id": null,
+    "document_name": "sample_invoice.pdf",
+    "source_path": "C:\\Users\\mabdullah\\AppData\\Local\\Temp\\doc_uploads\\65782e0e344b4a86bdca4710c3054b79_sample_invoice.pdf",
+    "options": {
+      "schema_name": "invoice",
+      "extraction_mode": "multi",
+      "profile_override": null,
+      "modality_override": [],
+      "priority": "normal",
+      "export_format": "json",
+      "phi_mode": null,
+      "mask_phi": false
+    }
+  },
+  "_storage_metadata": {
+    "stored_at": "2026-12-29T12:27:12.150117+00:00",
+    "processing_id": "extract_20261229_122710_7aa14d41"
+  }
+}
