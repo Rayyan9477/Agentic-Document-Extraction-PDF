@@ -7,11 +7,32 @@ import { AppLayout } from '@/components/layout';
 import { Badge, Button, Card } from '@/components/ui';
 import { ApiError, eraEobApi } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
+import type { EobClaim } from '@/types/api';
 
 type Mode = 'preset' | 'fields' | 'instructions';
 
 function missingValue(hidden: boolean) {
   return hidden ? 'Hidden by privacy settings' : 'Field not found in the ERA';
+}
+
+function DraftFields({ fields }: { fields: EobClaim['fields'] }) {
+  return (
+    <dl className="divide-y divide-surface-200 border-y border-surface-200">
+      {fields.map((field) => (
+        <div key={field.id} className="grid gap-1 py-3 text-sm sm:grid-cols-[minmax(9rem,1fr)_2fr] sm:gap-4">
+          <dt className="font-medium text-surface-900">{field.label}</dt>
+          <dd className="min-w-0 space-y-2 break-words text-surface-700">
+            {field.entries.length ? field.entries.map(({ value, source }, index) => (
+              <div key={`${source}-${index}`}>
+                <p>{value}</p>
+                <p className="text-xs text-surface-600">{source}</p>
+              </div>
+            )) : <p className="text-surface-600">{missingValue(field.hidden)}</p>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 function requestError(error: Error) {
@@ -37,6 +58,7 @@ export default function EraEobPage() {
   const downloadDraft = useMutation({ mutationFn: eraEobApi.download });
   const report = draft.data;
   const claim = report?.claims[claimIndex];
+  const patientDetails = claim?.fields.filter((field) => field.section === 'claim') ?? [];
   const missingFields = claim?.fields.filter((field) => !field.hidden && field.entries.length === 0).length ?? 0;
   const issues = [...(report?.issues ?? []), ...(claim?.issues ?? [])];
   const needsReview = !!report && (
@@ -164,6 +186,31 @@ export default function EraEobPage() {
                 </div>
                 {downloadDraft.error && <p role="alert" className="text-sm text-error-700">{requestError(downloadDraft.error)}</p>}
 
+                {claim && (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label className="flex items-center gap-2 text-sm font-medium text-surface-900">
+                        Claim
+                        <select value={claimIndex} onChange={(event) => setClaimIndex(Number(event.target.value))} className={inputClass}>
+                          {report.claims.map((item, index) => <option key={item.number} value={index}>{item.number} of {report.claims.length}</option>)}
+                        </select>
+                      </label>
+                      {claim.currency && (
+                        <p className="text-sm text-surface-600">
+                          {claim.currency.code ? `Currency ${claim.currency.code} · ${claim.currency.source}` : 'Currency not confirmed'}
+                        </p>
+                      )}
+                      <Badge variant={needsReview ? 'warning' : 'success'}>{needsReview ? 'Needs review' : 'ERA checks passed'}</Badge>
+                    </div>
+                    {patientDetails.length > 0 && (
+                      <section className="space-y-2">
+                        <h3 className="font-semibold text-surface-900">Patient and claim details</h3>
+                        <DraftFields fields={patientDetails} />
+                      </section>
+                    )}
+                  </>
+                )}
+
                 {(needsReview || report.outcome === 'invalid' || issues.length > 0 || !claim) && (
                   <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">
                     <p className="flex items-center gap-2 font-semibold"><ShieldAlert className="h-4 w-4" />
@@ -181,35 +228,14 @@ export default function EraEobPage() {
 
                 {claim && (
                   <>
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <label className="flex items-center gap-2 text-sm font-medium text-surface-900">
-                        Claim
-                        <select value={claimIndex} onChange={(event) => setClaimIndex(Number(event.target.value))} className={inputClass}>
-                          {report.claims.map((item, index) => <option key={item.number} value={index}>{item.number} of {report.claims.length}</option>)}
-                        </select>
-                      </label>
-                      <Badge variant={needsReview ? 'warning' : 'success'}>{needsReview ? 'Needs review' : 'ERA checks passed'}</Badge>
-                    </div>
                     {missingFields > 0 && (
                       <p className="text-sm text-surface-600">
                         {missingFields} selected {missingFields === 1 ? 'field was' : 'fields were'} not found in this claim’s ERA data.
                       </p>
                     )}
-                    <dl className="divide-y divide-surface-200 border-y border-surface-200">
-                      {claim.fields.map((field) => (
-                        <div key={field.id} className="grid gap-1 py-3 text-sm sm:grid-cols-[minmax(9rem,1fr)_2fr] sm:gap-4">
-                          <dt className="font-medium text-surface-900">{field.label}</dt>
-                          <dd className="min-w-0 space-y-2 break-words text-surface-700">
-                            {field.entries.length ? field.entries.map(({ value, source }, index) => (
-                              <div key={`${source}-${index}`}>
-                                <p>{value}</p>
-                                <p className="text-xs text-surface-600">{source}</p>
-                              </div>
-                            )) : <p className="text-surface-600">{missingValue(field.hidden)}</p>}
-                          </dd>
-                        </div>
-                      ))}
-                    </dl>
+                    {claim.fields.length > patientDetails.length && (
+                      <DraftFields fields={claim.fields.filter((field) => field.section !== 'claim')} />
+                    )}
                   </>
                 )}
               </div>

@@ -38,9 +38,11 @@ export interface EobClaim {
   number: number;
   outcome: 'passed' | 'needs_review';
   issues: EraIssue[];
+  currency: { code: string | null; source: string | null } | null;
   fields: {
     id: string;
     label: string;
+    section: 'claim' | 'payments' | 'services';
     hidden: boolean;
     entries: { value: string; source: string }[];
   }[];

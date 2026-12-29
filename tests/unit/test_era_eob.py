@@ -33,12 +33,42 @@ def test_draft_uses_explicit_amounts_and_source_segments():
     result = build_eob_draft(content, ["paid", "allowed_amount", "deductible", "copay", "remarks"], hide_identifiers=False)
     assert result["outcome"] == "passed"
     rows = {row["id"]: row["entries"] for row in result["claims"][0]["fields"]}
-    assert rows["paid"] == [{"value": "120.00", "source": "CLP04@5"}]
-    assert rows["allowed_amount"] == [{"value": "150.00 · Service line 1", "source": "AMT02@9"}]
-    assert rows["deductible"] == [{"value": "30.00", "source": "CAS@8"}]
+    assert rows["paid"] == [{"value": "$120.00", "source": "CLP04@5"}]
+    assert rows["allowed_amount"] == [{"value": "$150.00 · Service line 1", "source": "AMT02@9"}]
+    assert rows["deductible"] == [{"value": "$30.00", "source": "CAS@8"}]
     assert rows["copay"] == []
     assert rows["remarks"] == [{"value": "N115", "source": "LQ02@10"}]
     assert build_eob_draft(PAID, ["allowed_amount"], hide_identifiers=False)["claims"][0]["fields"][0]["entries"] == []
+
+
+def test_currency_comes_from_each_835_transaction():
+    cad = PAID.replace("CLP*", "CUR*PR*CAD~\nCLP*").replace("SE*6", "SE*7")
+    first_transaction = cad[cad.index("ST*835"):cad.index("GE*")]
+    both = PAID.replace("GE*1", first_transaction.replace("0001", "0002") + "GE*2")
+    result = build_eob_draft(both, ["paid"], hide_identifiers=False)
+    assert result["outcome"] == "passed"
+    usd, canadian = result["claims"]
+    assert usd["currency"] == {"code": "USD", "source": "X12 835 default"}
+    assert usd["fields"][0]["entries"][0]["value"] == "$120.00"
+    assert canadian["currency"]["code"] == "CAD"
+    assert canadian["fields"][0]["entries"][0]["value"] == "CA$120.00"
+
+    ambiguous = cad.replace("CUR*PR*CAD~", "CUR*PR*CAD~\nCUR*PR*EUR~").replace("SE*7", "SE*8")
+    review = build_eob_draft(ambiguous, ["paid"], hide_identifiers=False)
+    assert review["outcome"] == "needs_review"
+    assert review["claims"][0]["currency"]["code"] is None
+    assert review["claims"][0]["fields"][0]["entries"][0]["value"] == "120.00"
+
+
+def test_patient_name_leads_the_draft_only_when_selected_and_visible():
+    named = PAID.replace("CAS*CO", "NM1*QC*1*EXAMPLE*PAT~\nCAS*CO").replace("SE*6", "SE*7")
+    draft = build_eob_draft(named, ["charges", "patient_name"], hide_identifiers=False)
+    html = render_eob_html(draft["claims"][0], [], False)
+    assert html.index("Patient and claim details") < html.index("PAT EXAMPLE") < html.index("Payment summary")
+    without_name = build_eob_draft(named, ["charges"], hide_identifiers=False)
+    assert "PAT EXAMPLE" not in render_eob_html(without_name["claims"][0], [], False)
+    masked = build_eob_draft(named, ["charges", "patient_name"], hide_identifiers=True)
+    assert "PAT EXAMPLE" not in render_eob_html(masked["claims"][0], [], False)
 
 
 def test_invalid_835_cannot_generate_a_draft_and_unbalanced_claim_is_flagged():
@@ -56,7 +86,7 @@ def test_reported_zero_is_distinct_from_a_missing_or_hidden_field():
     result = build_eob_draft(denied, ["patient_share", "allowed_amount", "reference"], hide_identifiers=True)
     assert result["outcome"] == "passed"
     fields = {row["id"]: row for row in result["claims"][0]["fields"]}
-    assert fields["patient_share"]["entries"] == [{"value": "0.00", "source": "CLP05@5"}]
+    assert fields["patient_share"]["entries"] == [{"value": "$0.00", "source": "CLP05@5"}]
     assert not fields["allowed_amount"]["hidden"] and fields["allowed_amount"]["entries"] == []
     assert fields["reference"]["hidden"] and fields["reference"]["entries"] == []
 
@@ -66,7 +96,7 @@ def test_pdf_tables_preserve_rows_across_pages():
     claim = {
         "number": 3,
         "issues": [],
-        "fields": [{"id": "service_lines", "label": "Service lines", "entries": entries}],
+        "fields": [{"id": "service_lines", "label": "Service lines", "section": "services", "entries": entries}],
     }
     html = render_eob_html(claim, [], False)
     with pymupdf.open(stream=render_eob_pdf(html, 3), filetype="pdf") as document:
@@ -101,7 +131,7 @@ def test_signed_in_viewer_can_preview_own_upload_with_auth_middleware_disabled()
         )
         assert response.status_code == 200
         assert response.headers["Cache-Control"] == "no-store"
-        assert response.json()["claims"][0]["fields"][1]["entries"][0]["value"] == "120.00"
+        assert response.json()["claims"][0]["fields"][1]["entries"][0]["value"] == "$120.00"
         assert response.json()["can_download"]
         assert response.json()["download_masks_identifiers"]
         assert "SYNTHETIC-001" in response.text
@@ -132,7 +162,7 @@ def test_signed_in_viewer_can_preview_own_upload_with_auth_middleware_disabled()
         assert "Draft only. Not a bill." in text
         assert "Needs review" in text
         assert "Reported patient responsibility differs from the PR adjustments." in text
-        assert "80.00 CLP05@5" in text
+        assert "$80.00 CLP05@5" in text
         assert "Field not found in the ERA" in text
         assert "SYNTHETIC-001" not in text
 

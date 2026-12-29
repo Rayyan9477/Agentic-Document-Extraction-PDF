@@ -145,6 +145,9 @@ def evaluate_835(content: str, *, include_eob_details: bool = False) -> dict[str
     provider_adjustments = Decimal(0)
     first_claim = 0
     parties: dict[str, tuple[str, str]] = {}
+    group_version = ""
+    currency: tuple[str | None, str | None] = (None, None)
+    currency_seen = False
     try:
         segments = parse_x12_segments(content)
         if segments[-1][0] != "IEA" or segments[-1][2] != segments[0][13]:
@@ -153,14 +156,20 @@ def evaluate_835(content: str, *, include_eob_details: bool = False) -> dict[str
             tag = segment[0]
             if tag == "GS" and group is None and transaction is None:
                 group, transactions = segment[6], 0
+                group_version = segment[8] if len(segment) > 8 else ""
             elif tag == "ST" and group is not None and transaction is None and segment[1] == "835":
                 transaction, claim, level = (position, segment[2]), None, None
                 payment, provider_adjustments, first_claim = None, Decimal(0), len(claims)
                 parties = {}
+                currency = ("USD", "X12 835 default") if group_version in {"005010", "005010X221", "005010X221A1"} else (None, None)
+                currency_seen = False
             elif tag == "SE" and transaction is not None:
                 if segment[2] != transaction[1] or int(segment[1]) != position - transaction[0] + 1:
                     issues.append(_issue("transaction_control_mismatch", position))
                 transaction_claims = claims[first_claim:]
+                if include_eob_details:
+                    for item in transaction_claims:
+                        item.details["currency"] = currency
                 references = [item.reference for item in transaction_claims]
                 if len(references) != len(set(references)):
                     review.append(_issue("repeated_claim_reference", position))
@@ -176,6 +185,13 @@ def evaluate_835(content: str, *, include_eob_details: bool = False) -> dict[str
                 groups += 1
             elif tag in {"ISA", "GS", "ST", "SE", "GE", "IEA"} or transaction is None:
                 issues.append(_issue("invalid_transaction_boundary_or_type", position))
+            elif include_eob_details and tag == "CUR":
+                if not currency_seen and claim is None and len(segment) >= 3 and segment[1] == "PR" and re.fullmatch(r"[A-Z]{3}", segment[2]):
+                    currency = (segment[2], f"CUR02@{position}")
+                else:
+                    currency = (None, None)
+                    review.append(_issue("invalid_or_repeated_currency", position))
+                currency_seen = True
             elif include_eob_details and tag == "N1" and claim is None and len(segment) >= 3:
                 if segment[1] in {"PR", "PE"} and segment[2]:
                     parties.setdefault({"PR": "payer", "PE": "payee"}[segment[1]], (segment[2], f"N102@{position}"))

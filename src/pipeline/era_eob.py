@@ -29,7 +29,7 @@ FIELDS = {
 
 PRESETS = {
     "standard": {"label": "Standard draft", "fields": [
-        "reference", "payer_claim_reference", "claim_status", "payer", "payee", "patient_name", "service_dates",
+        "patient_name", "reference", "payer_claim_reference", "payer", "payee", "service_dates", "claim_status",
         "charges", "allowed_amount", "paid", "patient_share", "deductible", "coinsurance", "copay",
         "service_lines", "adjustments", "remarks",
     ]},
@@ -50,6 +50,9 @@ _CLAIM_STATUSES = {"1": "Processed as primary", "2": "Processed as secondary", "
                    "4": "Denied", "22": "Reversal of previous payment"}
 _COST_CODES = {"deductible": "1", "coinsurance": "2", "copay": "3"}
 _IDENTIFIERS = {"reference", "payer_claim_reference", "patient_name", "payee", "service_dates"}
+_PAYMENT_FIELDS = {"charges", "allowed_amount", "paid", "patient_share", *_COST_CODES}
+_SERVICE_FIELDS = {"service_lines", "adjustments", "remarks"}
+_CURRENCY_SYMBOLS = {"USD": "$", "CAD": "CA$", "AUD": "A$", "NZD": "NZ$", "EUR": "€", "GBP": "£", "JPY": "¥"}
 
 
 def select_fields(mode: str, preset: str, fields: list[str], instructions: str) -> tuple[list[str], bool]:
@@ -88,28 +91,30 @@ def select_fields(mode: str, preset: str, fields: list[str], instructions: str) 
     return selected, unresolved
 
 
-def _currency(value: str) -> str:
-    # The 835 amount is displayed as reported, without assigning a currency the file may not specify.
-    return f"{Decimal(value):,.2f}"
+def _format_amount(value: str, currency: str | None) -> str:
+    amount = Decimal(value)
+    prefix = _CURRENCY_SYMBOLS.get(currency, f"{currency} ") if currency else ""
+    return f"{'-' if amount < 0 else ''}{prefix}{abs(amount):,.2f}"
 
 
 def _rows(claim: dict[str, Any], key: str) -> list[tuple[str, str]]:
     details = claim["details"]
     service_lines = details["service_lines"]
+    currency = details["currency"][0]
     if key in {"charges", "paid", "patient_share"}:
-        return [(_currency(claim[key]), claim["sources"][key])] if claim[key] is not None else []
+        return [(_format_amount(claim[key], currency), claim["sources"][key])] if claim[key] is not None else []
     if key == "claim_status":
         code, source = details[key]
         label = _CLAIM_STATUSES.get(code)
         return [(f"{label} ({code})" if label else f"Status code {code}", source)]
     if key == "service_lines":
         return [
-            (f"{line['procedure']} · Billed {_currency(line['charges'])} · Plan paid {_currency(line['paid'])}",
+            (f"{line['procedure']} · Billed {_format_amount(line['charges'], currency)} · Plan paid {_format_amount(line['paid'], currency)}",
              f"SVC01-03@{line['segment']}")
             for line in service_lines
         ]
     if key == "allowed_amount":
-        return [(f"{_currency(line[key][0])} · Service line {index}", line[key][1])
+        return [(f"{_format_amount(line[key][0], currency)} · Service line {index}", line[key][1])
                 for index, line in enumerate(service_lines, 1) if key in line]
     if key == "service_dates":
         return [day for level in [details, *service_lines] for day in level.get(key, {}).values()]
@@ -118,9 +123,9 @@ def _rows(claim: dict[str, Any], key: str) -> list[tuple[str, str]]:
     if key == "adjustments" or key in _COST_CODES:
         adjustments = [item for level in [details, *service_lines] for item in level["adjustments"]]
         if key == "adjustments":
-            return [(f"{item['group']}-{item['reason']} · {_currency(item['amount'])}", item["source"]) for item in adjustments]
+            return [(f"{item['group']}-{item['reason']} · {_format_amount(item['amount'], currency)}", item["source"]) for item in adjustments]
         entries = [item for item in adjustments if item["group"] == "PR" and item["reason"] == _COST_CODES[key]]
-        return [(_currency(str(sum(Decimal(item["amount"]) for item in entries))),
+        return [(_format_amount(str(sum(Decimal(item["amount"]) for item in entries)), currency),
                  ", ".join(dict.fromkeys(item["source"] for item in entries)))] if entries else []
     return [details[key]] if key in details else []
 
@@ -131,12 +136,16 @@ def build_eob_draft(content: str, selected: list[str], *, hide_identifiers: bool
     if report["outcome"] == "invalid":
         return {"outcome": "invalid", "issues": report["issues"] + claim_issues, "claims": []}
     claims = []
+    show_currency = bool(_PAYMENT_FIELDS.intersection(selected) or {"service_lines", "adjustments"}.intersection(selected))
     for number, claim in enumerate(report["claims"], 1):
         rows = []
-        for key in selected:
+        for key in sorted(selected, key=lambda key: key != "patient_name"):
             hidden = hide_identifiers and key in _IDENTIFIERS
             entries = [] if hidden else _rows(claim, key)
-            rows.append({"id": key, "label": FIELDS[key][0], "hidden": hidden,
+            section = "payments" if key in _PAYMENT_FIELDS else "services" if key in _SERVICE_FIELDS else "claim"
+            rows.append({"id": key, "label": FIELDS[key][0], "section": section, "hidden": hidden,
                          "entries": [{"value": value, "source": source} for value, source in entries]})
-        claims.append({"number": number, "outcome": claim["outcome"], "issues": claim["issues"], "fields": rows})
+        code, source = claim["details"]["currency"]
+        claims.append({"number": number, "outcome": claim["outcome"], "issues": claim["issues"], "fields": rows,
+                       "currency": {"code": code, "source": source} if show_currency else None})
     return {"outcome": report["outcome"], "issues": report["issues"], "claims": claims}

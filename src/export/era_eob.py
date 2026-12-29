@@ -18,6 +18,7 @@ ISSUE_LABELS = {
     "service_charge_does_not_reconcile": "Service charges do not reconcile with payment and adjustments.",
     "reported_patient_share_missing": "The ERA does not report patient responsibility.",
     "patient_share_differs_from_pr_adjustments": "Reported patient responsibility differs from the PR adjustments.",
+    "invalid_or_repeated_currency": "The ERA has an invalid or repeated currency segment. Amounts are shown without a currency symbol.",
 }
 
 
@@ -45,10 +46,6 @@ tr { break-inside: avoid; page-break-inside: avoid; }
 .source { width: 20%; overflow-wrap: anywhere; }
 td.source, .missing { color: #425671; font-size: 9pt; }
 """
-
-_PAYMENT_FIELDS = {"charges", "allowed_amount", "paid", "patient_share", "deductible", "coinsurance", "copay"}
-_SERVICE_FIELDS = {"service_lines", "adjustments", "remarks"}
-
 
 def _field_table(title: str, fields: list[dict[str, Any]]) -> str:
     if not fields:
@@ -85,10 +82,17 @@ def render_eob_html(claim: dict[str, Any], file_issues: list[dict[str, Any]], un
     status_style = "claim-status status-review" if notes else "claim-status"
     number = claim["number"]
     fields = claim["fields"]
+    currency = claim.get("currency")
+    currency_label = ""
+    if currency:
+        if currency["code"]:
+            currency_label = f" &nbsp;·&nbsp; Currency: {escape(currency['code'])} ({escape(currency['source'])})"
+        else:
+            currency_label = " &nbsp;·&nbsp; Currency not confirmed"
+    heading = _field_table("Patient and claim details", [field for field in fields if field["section"] == "claim"])
     sections = (
-        _field_table("Claim details", [field for field in fields if field["id"] not in _PAYMENT_FIELDS | _SERVICE_FIELDS]),
-        _field_table("Payment summary", [field for field in fields if field["id"] in _PAYMENT_FIELDS]),
-        _field_table("Services and adjustments", [field for field in fields if field["id"] in _SERVICE_FIELDS]),
+        _field_table("Payment summary", [field for field in fields if field["section"] == "payments"]),
+        _field_table("Services and adjustments", [field for field in fields if field["section"] == "services"]),
     )
 
     return f"""<!doctype html>
@@ -97,8 +101,8 @@ def render_eob_html(claim: dict[str, Any], file_issues: list[dict[str, Any]], un
 @media screen {{ body {{ max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }} }}
 </style></head><body>
 <h1>Explanation of benefits draft</h1><p class="draft">Draft only. Not a bill.</p>
-<p class="{status_style}"><strong>Claim {number}</strong> &nbsp;·&nbsp; {status}</p>
-{review}{''.join(sections)}</body></html>"""
+<p class="{status_style}"><strong>Claim {number}</strong> &nbsp;·&nbsp; {status}{currency_label}</p>
+{heading}{review}{''.join(sections)}</body></html>"""
 
 
 def render_eob_pdf(html: str, claim_number: int) -> bytes:
