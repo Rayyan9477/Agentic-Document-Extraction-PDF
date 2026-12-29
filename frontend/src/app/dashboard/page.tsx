@@ -7,18 +7,15 @@ import {
   CheckCircle,
   AlertTriangle,
   Clock,
-  TrendingUp,
   Users,
-  Zap,
   BarChart3,
 } from 'lucide-react';
 import { AppLayout } from '@/components/layout';
 import { MetricCard, RecentActivityList, SystemStatus, ActiveTasks } from '@/components/dashboard';
 import { useDashboardData } from '@/hooks/useDashboard';
-import { formatPercentage, formatDuration } from '@/lib/utils';
 
 export default function DashboardPage() {
-  const { metrics, activity, health, activeTasks, isLoading } = useDashboardData();
+  const { metrics, activity, health, activeTasks } = useDashboardData();
 
   const metricsData = metrics.data;
   const activityData = activity.data;
@@ -26,7 +23,7 @@ export default function DashboardPage() {
   const tasksData = activeTasks.data;
 
   return (
-    <AppLayout notifications={3}>
+    <AppLayout>
       <div className="space-y-6">
         {/* Page Header */}
         <motion.div
@@ -42,75 +39,38 @@ export default function DashboardPage() {
           </div>
         </motion.div>
 
-        {/* Metrics Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <MetricCard
-            title="Documents Today"
-            value={metricsData?.documents_processed_today || 0}
-            subtitle="Processed today"
-            icon={<FileText className="w-6 h-6" />}
-            color="primary"
-            loading={isLoading}
-          />
-          <MetricCard
-            title="Success Rate"
-            value={metricsData ? formatPercentage(metricsData.success_rate) : '0%'}
-            trend={{ value: 2.5, label: 'vs last week' }}
+            title="Completed Today"
+            value={metricsData?.completed_tasks_today ?? '—'}
+            subtitle="Tasks since midnight UTC"
             icon={<CheckCircle className="w-6 h-6" />}
             color="success"
-            loading={isLoading}
-          />
-          <MetricCard
-            title="Avg. Processing Time"
-            value={metricsData ? formatDuration(metricsData.average_processing_time) : '0s'}
-            subtitle="Per document"
-            icon={<Zap className="w-6 h-6" />}
-            color="info"
-            loading={isLoading}
-          />
-          <MetricCard
-            title="Pending Review"
-            value={metricsData?.human_review_pending || 0}
-            subtitle="Documents need review"
-            icon={<AlertTriangle className="w-6 h-6" />}
-            color="warning"
-            loading={isLoading}
-          />
-        </div>
-
-        {/* Secondary Metrics */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <MetricCard
-            title="Weekly Total"
-            value={metricsData?.documents_processed_week || 0}
-            subtitle="Documents this week"
-            icon={<BarChart3 className="w-6 h-6" />}
-            color="primary"
-            loading={isLoading}
-          />
-          <MetricCard
-            title="Active Tasks"
-            value={metricsData?.active_tasks || 0}
-            subtitle="Currently processing"
-            icon={<Clock className="w-6 h-6" />}
-            color="info"
-            loading={isLoading}
-          />
-          <MetricCard
-            title="Queue Pending"
-            value={metricsData?.pending_tasks || 0}
-            subtitle="Waiting in queue"
-            icon={<Users className="w-6 h-6" />}
-            color="primary"
-            loading={isLoading}
+            loading={metrics.isLoading}
           />
           <MetricCard
             title="Failed Today"
-            value={metricsData?.failed_tasks_today || 0}
-            subtitle="Require attention"
+            value={metricsData?.failed_tasks_today ?? '—'}
+            subtitle="Tasks since midnight UTC"
             icon={<AlertTriangle className="w-6 h-6" />}
             color="error"
-            loading={isLoading}
+            loading={metrics.isLoading}
+          />
+          <MetricCard
+            title="Active Tasks"
+            value={metricsData?.active_tasks ?? '—'}
+            subtitle="Currently processing"
+            icon={<Clock className="w-6 h-6" />}
+            color="info"
+            loading={metrics.isLoading}
+          />
+          <MetricCard
+            title="Queue Pending"
+            value={metricsData?.pending_tasks ?? '—'}
+            subtitle="Waiting in queue"
+            icon={<Users className="w-6 h-6" />}
+            color="primary"
+            loading={metrics.isLoading}
           />
         </div>
 
@@ -123,7 +83,7 @@ export default function DashboardPage() {
 
           {/* System Status - 1 column */}
           <div>
-            <SystemStatus health={healthData} loading={health.isLoading} />
+            <SystemStatus health={healthData} loading={health.isLoading} error={health.error?.message} />
           </div>
         </div>
 
@@ -160,13 +120,6 @@ export default function DashboardPage() {
               >
                 <BarChart3 className="w-8 h-8 mb-2" />
                 <span className="text-sm font-medium">Browse Results</span>
-              </a>
-              <a
-                href="/settings"
-                className="flex flex-col items-center justify-center p-4 bg-white/10 rounded-xl hover:bg-white/20 transition-colors"
-              >
-                <TrendingUp className="w-8 h-8 mb-2" />
-                <span className="text-sm font-medium">Analytics</span>
               </a>
             </div>
           </motion.div>

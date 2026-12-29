@@ -13,9 +13,12 @@ from typing import Any
 
 from celery import Task, current_task
 from celery.exceptions import MaxRetriesExceededError, SoftTimeLimitExceeded
+from celery.signals import task_revoked
 
 from src.config import get_logger
 from src.queue.celery_app import celery_app
+from src.pipeline.document_job import ExtractionCancelled
+from src.queue.task_history import remember_task_completion, request_task_cancellation, task_cancellation_requested
 
 
 logger = get_logger(__name__)
@@ -154,6 +157,7 @@ class DocumentProcessingTask(Task):
         einfo: Any,
     ) -> None:
         """Handle task retry."""
+        remember_task_completion(task_id, "RETRY", None)
         logger.warning(
             "task_retry",
             task_id=task_id,
@@ -174,52 +178,25 @@ class DocumentProcessingTask(Task):
             task_id=task_id,
         )
 
+    def after_return(
+        self, status: str, retval: Any, task_id: str, args: tuple, kwargs: dict, einfo: Any
+    ) -> None:
+        """Retain the final status for the task history."""
+        remember_task_completion(task_id, status, retval)
+
+
+@task_revoked.connect
+def _remember_revoked_task(request: Any, **_kwargs: Any) -> None:
+    remember_task_completion(request.id, "REVOKED", None)
+
 
 def _update_task_state(state: str, meta: dict[str, Any]) -> None:
     """Update current task state with metadata."""
     if current_task:
+        if current_task.request.id:
+            if remember_task_completion(current_task.request.id, state, meta) is False:
+                raise ExtractionCancelled
         current_task.update_state(state=state, meta=meta)
-
-
-def _store_pipeline_result(
-    processing_id: str,
-    pipeline_result: dict[str, Any],
-) -> None:
-    """
-    Store pipeline result for later retrieval.
-
-    This enables preview and export operations on completed results.
-    Storage failures are logged but do not affect task completion.
-
-    Args:
-        processing_id: Document processing ID.
-        pipeline_result: Full pipeline extraction result.
-    """
-    try:
-        from src.storage import save_result
-
-        # Store the result (excludes large binary data like page_images)
-        storable_result = {
-            k: v
-            for k, v in pipeline_result.items()
-            if k != "page_images"  # Exclude binary image data
-        }
-
-        save_result(processing_id, storable_result)
-
-        logger.debug(
-            "pipeline_result_stored",
-            processing_id=processing_id,
-        )
-
-    except Exception as e:
-        # Storage failures should not affect task completion
-        logger.error(
-            "pipeline_result_storage_error",
-            processing_id=processing_id,
-            error=str(e),
-            error_type=type(e).__name__,
-        )
 
 
 def _send_completion_webhook(
@@ -378,6 +355,7 @@ def process_document_task(
     profile_override: str | None = None,
     modality_override: list[str] | None = None,
     phi_mode: bool | None = None,
+    deadline_seconds: float | None = None,
 ) -> dict[str, Any]:
     """
     Process a single document asynchronously.
@@ -404,222 +382,122 @@ def process_document_task(
         FileNotFoundError: If PDF file not found.
         ValueError: If invalid parameters.
     """
+    from src.config import get_settings
+    from src.pipeline.document_job import (
+        ExtractionDeadlineExceeded,
+        ExtractionProcessError,
+        extraction_deadline,
+        protect_document,
+        run_with_deadline,
+        write_requested_exports,
+    )
+    from src.storage import save_result
+
     task_id = self.request.id or "unknown"
     started_at = datetime.now(UTC)
-
-    logger.info(
-        "document_task_start",
-        task_id=task_id,
-        pdf_path=pdf_path,
-        schema_name=schema_name,
-    )
-
+    cfg = get_settings()
+    context = (self.request.headers or {}).get("document_job") or {}
+    cancellation_id = context.get("batch_task_id", task_id)
+    protected = protect_document(mask_phi, phi_mode)
+    pdf_file = Path(pdf_path)
+    document_name = "Protected document" if protected else context.get("document_name", pdf_file.name)
     result = TaskResult(
         task_id=task_id,
         processing_id="",
         status=TaskStatus.STARTED,
-        pdf_path=pdf_path,
+        pdf_path="" if protected else pdf_path,
         started_at=started_at.isoformat(),
         retry_count=self.request.retries or 0,
     )
 
     try:
-        # Validate input file
-        pdf_file = Path(pdf_path)
-        if not pdf_file.exists():
-            raise FileNotFoundError(f"PDF file not found: {pdf_path}")
-
-        supported_extensions = {".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp"}
-        if pdf_file.suffix.lower() not in supported_extensions:
-            raise ValueError(f"Unsupported file type: {pdf_file.suffix}. Supported: {supported_extensions}")
-
-        _update_task_state("PROCESSING", {"status": TaskStatus.PROCESSING.value})
-
-        # Import pipeline here to avoid circular imports
-        from src.pipeline.runner import PipelineRunner
-
-        # Run the extraction pipeline. Phase K — thread profile and
-        # modality overrides through so Healthcare / General modes from
-        # the upload UI actually influence the analyzer's choice.
-        runner = PipelineRunner(enable_checkpointing=False)
-        pipeline_result = runner.extract_from_pdf(
+        if not pdf_file.is_file():
+            raise FileNotFoundError("The input document is unavailable.")
+        _update_task_state("PROCESSING", {"status": "processing"})
+        timeout = extraction_deadline()
+        if deadline_seconds is not None:
+            timeout = min(timeout, deadline_seconds) if timeout is not None else deadline_seconds
+        state = run_with_deadline(
+            timeout,
+            is_cancelled=lambda: task_cancellation_requested(cancellation_id),
             pdf_path=pdf_path,
-            custom_schema=None,
+            schema_name=schema_name,
+            extraction_mode=extraction_mode or "single",
             profile_override=profile_override,
-            modality_override=modality_override or None,
+            modality_override=modality_override,
+            protect_phi=protected,
         )
+        result.processing_id = state["processing_id"]
+        _update_task_state("EXPORTING", {"status": "exporting", "processing_id": result.processing_id})
+        if state.get("status") == "failed":
+            result.status = TaskStatus.FAILED
+            result.errors = ["The extraction pipeline could not process the document."]
+        else:
+            if output_dir:
+                result.output_path = "; ".join(write_requested_exports(state, export_format, output_dir).values())
+            result.status = TaskStatus.COMPLETED
 
-        result.processing_id = pipeline_result.get("processing_id", "")
-        result.status = TaskStatus.VALIDATING
-
-        _update_task_state("VALIDATING", {"status": TaskStatus.VALIDATING.value})
-
-        # Handle export
-        result.status = TaskStatus.EXPORTING
-        _update_task_state("EXPORTING", {"status": TaskStatus.EXPORTING.value})
-
-        output_path = ""
-        if output_dir:
-            output_base = Path(output_dir) / result.processing_id
-
-            if export_format in ("json", "both"):
-                from src.export import ExportFormat, export_to_json
-
-                json_path = output_base.with_suffix(".json")
-                export_to_json(
-                    pipeline_result,
-                    output_path=json_path,
-                    format=ExportFormat.DETAILED,
-                    include_metadata=True,
-                    include_confidence=True,
-                )
-                output_path = str(json_path)
-
-            if export_format in ("excel", "both"):
-                from src.export import export_to_excel
-
-                excel_path = output_base.with_suffix(".xlsx")
-                export_to_excel(
-                    pipeline_result,
-                    output_path=excel_path,
-                    mask_phi=mask_phi,
-                )
-                if export_format == "excel":
-                    output_path = str(excel_path)
-                else:
-                    output_path = f"{json_path}; {excel_path}"
-
-        # Build final result
-        completed_at = datetime.now(UTC)
-        duration_ms = int((completed_at - started_at).total_seconds() * 1000)
-
-        result.status = TaskStatus.COMPLETED
-        result.output_path = output_path
-        result.completed_at = completed_at.isoformat()
-        result.duration_ms = duration_ms
-        result.field_count = len(pipeline_result.get("merged_extraction", {}))
-        result.overall_confidence = pipeline_result.get("overall_confidence", 0.0)
-        result.requires_human_review = pipeline_result.get("requires_human_review", False)
-        result.human_review_reason = pipeline_result.get("human_review_reason", "")
-        result.warnings = pipeline_result.get("warnings", [])
-
-        # Store result for later retrieval (preview, export)
-        _store_pipeline_result(result.processing_id, pipeline_result)
-
-        logger.info(
-            "document_task_complete",
-            task_id=task_id,
-            processing_id=result.processing_id,
-            duration_ms=duration_ms,
-            field_count=result.field_count,
+        state["_job"] = {
+            "tenant_id": context.get("tenant_id", cfg.api.default_tenant_id),
+            "user_id": context.get("user_id"),
+            "document_name": document_name,
+            "source_path": "" if protected else str(pdf_file.resolve()),
+            "options": {
+                "schema_name": schema_name, "extraction_mode": extraction_mode,
+                "profile_override": profile_override, "modality_override": modality_override,
+                "priority": priority, "export_format": export_format, "phi_mode": phi_mode,
+                "mask_phi": mask_phi,
+            },
+        }
+        save_result(result.processing_id, state)
+        if "multi_record" in state:
+            result.field_count = sum(len(record["fields"]) for record in state["multi_record"]["records"])
+        else:
+            result.field_count = len(state.get("merged_extraction") or {})
+        result.overall_confidence = state.get("overall_confidence", 0.0)
+        result.requires_human_review = bool(state.get("requires_human_review"))
+        result.human_review_reason = state.get("human_review_reason") or ""
+    except ExtractionCancelled:
+        result.processing_id = ""
+        result.status = TaskStatus.CANCELLED
+    except (ExtractionDeadlineExceeded, SoftTimeLimitExceeded) as exc:
+        result.status = TaskStatus.FAILED
+        result.errors = [str(exc) or "Extraction exceeded its time limit."]
+        logger.warning("task_timeout", task_id=task_id)
+    except (FileNotFoundError, ValueError):
+        result.status = TaskStatus.FAILED
+        result.errors = ["The input document or extraction options could not be used."]
+    except ExtractionProcessError as exc:
+        result.status = TaskStatus.FAILED
+        result.errors = [str(exc)]
+        logger.warning(
+            "document_extraction_failed", task_id=task_id, causes=exc.causes, location=exc.location
         )
-
-        # Send webhook notification on success
-        if callback_url:
-            _send_completion_webhook(
-                callback_url=callback_url,
-                task_id=task_id,
-                processing_id=result.processing_id,
-                status="completed",
-                result_data=result.to_dict(),
-            )
-
-        return result.to_dict()
-
-    except SoftTimeLimitExceeded:
+    except Exception as exc:
         result.status = TaskStatus.FAILED
-        result.errors = ["Task exceeded time limit"]
-        result.completed_at = datetime.now(UTC).isoformat()
-        logger.error("task_timeout", task_id=task_id)
+        result.errors = ["Document processing failed."]
+        logger.error("task_processing_failed", task_id=task_id, error_type=type(exc).__name__)
+    finally:
+        if (protected or result.status == TaskStatus.CANCELLED) and context.get("managed_upload"):
+            from tempfile import gettempdir
 
-        # Send webhook notification on timeout failure
-        if callback_url:
-            _send_completion_webhook(
-                callback_url=callback_url,
-                task_id=task_id,
-                processing_id=result.processing_id,
-                status="failed",
-                result_data=result.to_dict(),
-                error="Task exceeded time limit",
-            )
+            upload_root = (Path(gettempdir()) / "doc_uploads").resolve()
+            if pdf_file.resolve().is_relative_to(upload_root):
+                try:
+                    pdf_file.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("protected_upload_cleanup_failed", task_id=task_id)
 
-        return result.to_dict()
-
-    except MaxRetriesExceededError:
-        result.status = TaskStatus.FAILED
-        result.errors = ["Maximum retries exceeded"]
-        result.completed_at = datetime.now(UTC).isoformat()
-        logger.error("task_max_retries", task_id=task_id)
-
-        # Send webhook notification on max retries
-        if callback_url:
-            _send_completion_webhook(
-                callback_url=callback_url,
-                task_id=task_id,
-                processing_id=result.processing_id,
-                status="failed",
-                result_data=result.to_dict(),
-                error="Maximum retries exceeded",
-            )
-
-        return result.to_dict()
-
-    except FileNotFoundError as e:
-        result.status = TaskStatus.FAILED
-        result.errors = [str(e)]
-        result.completed_at = datetime.now(UTC).isoformat()
-        logger.error("task_file_not_found", task_id=task_id, error=str(e))
-
-        # Send webhook notification on file not found
-        if callback_url:
-            _send_completion_webhook(
-                callback_url=callback_url,
-                task_id=task_id,
-                processing_id=result.processing_id,
-                status="failed",
-                result_data=result.to_dict(),
-                error=str(e),
-            )
-
-        return result.to_dict()
-
-    except Exception as e:
-        # Attempt retry for transient errors
-        if self.request.retries < self.max_retries:
-            result.status = TaskStatus.RETRYING
-            logger.warning(
-                "task_retrying",
-                task_id=task_id,
-                error=str(e),
-                retry_count=self.request.retries,
-            )
-            raise self.retry(exc=e, countdown=60 * (2**self.request.retries))
-
-        result.status = TaskStatus.FAILED
-        result.errors = [str(e)]
-        result.completed_at = datetime.now(UTC).isoformat()
-        logger.error("task_error", task_id=task_id, error=str(e))
-
-        # Send webhook notification on general failure
-        if callback_url:
-            _send_completion_webhook(
-                callback_url=callback_url,
-                task_id=task_id,
-                processing_id=result.processing_id,
-                status="failed",
-                result_data=result.to_dict(),
-                error=str(e),
-            )
-
-        return result.to_dict()
-
-
-# Default timeout per document for result collection (seconds)
-DEFAULT_RESULT_TIMEOUT_PER_DOC = 30
-# Minimum timeout for batch result collection
-MIN_BATCH_RESULT_TIMEOUT = 60
-# Maximum timeout for batch result collection
-MAX_BATCH_RESULT_TIMEOUT = 3600  # 1 hour
+    finished = datetime.now(UTC)
+    result.completed_at = finished.isoformat()
+    result.duration_ms = int((finished - started_at).total_seconds() * 1000)
+    payload = result.to_dict()
+    if callback_url:
+        _send_completion_webhook(
+            callback_url=callback_url, task_id=task_id, processing_id=result.processing_id,
+            status=result.status.value, result_data=payload, error=result.errors[0] if result.errors else None,
+        )
+    return payload
 
 
 @celery_app.task(
@@ -638,155 +516,73 @@ def batch_process_task(
     stop_on_error: bool = False,
     result_timeout: int | None = None,
 ) -> dict[str, Any]:
-    """
-    Process multiple documents in batch.
+    """Process a batch within one deadline, including on a solo worker."""
+    from time import monotonic
 
-    Args:
-        self: Task instance (bound).
-        pdf_paths: List of PDF file paths.
-        output_dir: Output directory for results.
-        schema_name: Schema to use for extraction.
-        export_format: Export format (json/excel/both).
-        mask_phi: Whether to mask PHI fields.
-        stop_on_error: Stop processing on first error.
-        result_timeout: Timeout in seconds for collecting each result.
-                        If not provided, calculated based on batch size
-                        (30 seconds per document, min 60s, max 3600s).
+    from src.pipeline.document_job import extraction_deadline, protect_document
 
-    Returns:
-        Batch processing result with individual task results.
-    """
     task_id = self.request.id or "unknown"
-    started_at = datetime.now(UTC)
+    started = datetime.now(UTC)
+    timeout = extraction_deadline()
+    if result_timeout is not None:
+        requested_timeout = max(result_timeout, 0)
+        timeout = min(timeout, requested_timeout) if timeout is not None else requested_timeout
+    deadline = monotonic() + timeout if timeout is not None else None
+    context = (self.request.headers or {}).get("document_job") or {}
+    private = protect_document(mask_phi, None)
+    results = []
+    cancelled = False
 
-    logger.info(
-        "batch_task_start",
-        task_id=task_id,
-        document_count=len(pdf_paths),
-    )
-
-    results: list[dict[str, Any]] = []
-    successful = 0
-    failed = 0
-
-    # Use Celery group for parallel processing (non-blocking)
-    from celery import group
-
-    # Create task signatures for all documents
-    task_signatures = [
-        process_document_task.s(
-            pdf_path,
-            output_dir=output_dir,
-            schema_name=schema_name,
-            export_format=export_format,
-            mask_phi=mask_phi,
-        )
-        for pdf_path in pdf_paths
-    ]
-
-    # Execute tasks in parallel
-    job = group(task_signatures)
-    async_results = job.apply_async()
-
-    # Wait for all tasks to complete with progress updates
-    total_tasks = len(pdf_paths)
-    # Calculate a polling deadline based on batch size
-    import time as _time
-
-    if result_timeout is None:
-        calculated_timeout = len(pdf_paths) * DEFAULT_RESULT_TIMEOUT_PER_DOC
-        result_timeout = max(
-            MIN_BATCH_RESULT_TIMEOUT, min(calculated_timeout, MAX_BATCH_RESULT_TIMEOUT)
-        )
-
-    poll_deadline = _time.time() + result_timeout
-    while not async_results.ready() and _time.time() < poll_deadline:
-        completed_count = sum(1 for r in async_results.results if r.ready())
-        _update_task_state(
-            "PROCESSING",
-            {
-                "current": completed_count,
-                "total": total_tasks,
-                "status": "processing_batch",
-            },
-        )
-        _time.sleep(1)  # Check every second
-
-    if not async_results.ready():
-        logger.warning(
-            "batch_poll_timeout",
-            task_id=task_id,
-            timeout=result_timeout,
-            completed=sum(1 for r in async_results.results if r.ready()),
-            total=total_tasks,
-        )
-
-    logger.debug(
-        "batch_result_collection_start",
-        task_id=task_id,
-        result_timeout=result_timeout,
-        document_count=len(pdf_paths),
-    )
-
-    # Collect results
-    for idx, (pdf_path, async_result) in enumerate(
-        zip(pdf_paths, async_results.results, strict=False)
-    ):
+    for index, pdf_path in enumerate(pdf_paths):
+        remaining = deadline - monotonic() if deadline is not None else None
+        if remaining is not None and remaining <= 0:
+            results.append({
+                "pdf_path": "" if private else pdf_path, "status": "failed",
+                "errors": ["The batch processing deadline was exceeded."],
+            })
+            break
         try:
-            if async_result.successful():
-                doc_result = async_result.get(timeout=result_timeout)
-                results.append(doc_result)
+            _update_task_state("PROCESSING", {"status": "processing_batch", "current": index, "total": len(pdf_paths)})
+        except ExtractionCancelled:
+            cancelled = True
+            break
+        job = process_document_task.apply(
+            task_id=f"{task_id}-{index}",
+            kwargs={
+                "pdf_path": pdf_path, "output_dir": output_dir, "schema_name": schema_name,
+                "export_format": export_format, "mask_phi": mask_phi, "deadline_seconds": remaining,
+            },
+            headers={"document_job": {
+                **context, "document_name": "Protected document" if private else Path(pdf_path).name,
+                "batch_task_id": task_id,
+            }},
+        )
+        if job.successful():
+            if job.result["status"] == "cancelled":
+                cancelled = True
+                break
+            results.append(job.result)
+        else:
+            results.append({
+                "pdf_path": "" if private else pdf_path, "status": "failed",
+                "errors": ["Document processing failed."],
+            })
+        if stop_on_error and results[-1]["status"] == "failed":
+            break
 
-                if doc_result.get("status") == TaskStatus.COMPLETED.value:
-                    successful += 1
-                else:
-                    failed += 1
-            else:
-                failed += 1
-                results.append(
-                    {
-                        "pdf_path": pdf_path,
-                        "status": TaskStatus.FAILED.value,
-                        "errors": [
-                            str(async_result.result) if async_result.result else "Unknown error"
-                        ],
-                    }
-                )
-
-        except Exception as e:
-            failed += 1
-            results.append(
-                {
-                    "pdf_path": pdf_path,
-                    "status": TaskStatus.FAILED.value,
-                    "errors": [str(e)],
-                }
-            )
-
-    completed_at = datetime.now(UTC)
-    duration_ms = int((completed_at - started_at).total_seconds() * 1000)
-
-    batch_result = {
+    finished = datetime.now(UTC)
+    failed = sum(item["status"] == "failed" for item in results)
+    return {
         "task_id": task_id,
-        "status": TaskStatus.COMPLETED.value if failed == 0 else TaskStatus.FAILED.value,
-        "started_at": started_at.isoformat(),
-        "completed_at": completed_at.isoformat(),
-        "duration_ms": duration_ms,
+        "status": "cancelled" if cancelled else "failed" if failed else "completed",
+        "started_at": started.isoformat(),
+        "completed_at": finished.isoformat(),
+        "duration_ms": int((finished - started).total_seconds() * 1000),
         "total_documents": len(pdf_paths),
-        "successful": successful,
+        "successful": len(results) - failed,
         "failed": failed,
         "results": results,
     }
-
-    logger.info(
-        "batch_task_complete",
-        task_id=task_id,
-        successful=successful,
-        failed=failed,
-        duration_ms=duration_ms,
-    )
-
-    return batch_result
 
 
 @celery_app.task(
@@ -848,9 +644,10 @@ def reprocess_failed_task(
         if not pdf_file.exists():
             raise FileNotFoundError(f"PDF file not found: {pdf_path}")
 
-        supported_extensions = {".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp"}
-        if pdf_file.suffix.lower() not in supported_extensions:
-            raise ValueError(f"Unsupported file type: {pdf_file.suffix}. Supported: {supported_extensions}")
+        from src.preprocessing.base_processor import SUPPORTED_EXTENSIONS
+
+        if pdf_file.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise ValueError(f"Unsupported file type: {pdf_file.suffix}")
 
         _update_task_state("PROCESSING", {"status": TaskStatus.PROCESSING.value})
 
@@ -1050,6 +847,10 @@ def cancel_task(task_id: str, terminate: bool = False) -> dict[str, Any]:
         Cancellation result.
     """
     from celery.result import AsyncResult
+
+    tracked = request_task_cancellation(task_id)
+    if tracked is not None:
+        return {"task_id": task_id, **tracked}
 
     result = AsyncResult(task_id, app=celery_app)
 

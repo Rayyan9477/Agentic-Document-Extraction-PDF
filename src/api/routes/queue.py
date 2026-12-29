@@ -12,7 +12,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from src.api.middleware import require_permission
+from src.api.routes.tasks import task_history
 from src.config import get_logger
+from src.queue.task_history import PENDING_STATUSES
 from src.security.rbac import Permission
 
 
@@ -25,80 +27,23 @@ router = APIRouter()
     summary="Get queue statistics",
     description="Get statistics for all task queues.",
 )
-async def get_queue_stats(
-    http_request: Request,
-) -> list[dict[str, Any]]:
-    """
-    Get statistics for all task queues.
+def get_queue_stats(http_request: Request) -> list[dict[str, Any]]:
+    """Report queued and running jobs even when a worker cannot answer inspection."""
+    from src.queue.celery_app import celery_app
 
-    Args:
-        http_request: HTTP request object.
-
-    Returns:
-        List of queue statistics.
-    """
-    request_id = getattr(http_request.state, "request_id", "")
-
-    logger.info(
-        "queue_stats_request",
-        request_id=request_id,
-    )
-
-    # Quick Redis availability check (avoids 5+ second timeout)
-    from src.queue import is_redis_available
-
-    if not is_redis_available():
-        logger.debug(
-            "queue_stats_redis_unavailable",
-            request_id=request_id,
-        )
-        return [
-            {"name": "default", "pending": 0, "active": 0, "completed": 0, "failed": 0},
-            {"name": "high_priority", "pending": 0, "active": 0, "completed": 0, "failed": 0},
-            {"name": "low_priority", "pending": 0, "active": 0, "completed": 0, "failed": 0},
-        ]
-
-    try:
-        from src.queue.worker import WorkerManager
-
-        manager = WorkerManager()
-        stats = manager.get_queue_stats()
-
-        queues = stats.get("queues", {})
-
-        # Convert to list format expected by frontend
-        result = []
-        for name, data in queues.items():
-            result.append(
-                {
-                    "name": name,
-                    "pending": data.get("pending", 0),
-                    "active": data.get("active", 0),
-                    "completed": data.get("completed", 0),
-                    "failed": data.get("failed", 0),
-                }
-            )
-
-        # Add default queues if empty
-        if not result:
-            result = [
-                {"name": "default", "pending": 0, "active": 0, "completed": 0, "failed": 0},
-                {"name": "high_priority", "pending": 0, "active": 0, "completed": 0, "failed": 0},
-                {"name": "low_priority", "pending": 0, "active": 0, "completed": 0, "failed": 0},
-            ]
-
-        return result
-
-    except Exception as e:
-        logger.warning(
-            "queue_stats_error",
-            request_id=request_id,
-            error=str(e),
-        )
-        # Return default empty stats on error
-        return [
-            {"name": "default", "pending": 0, "active": 0, "completed": 0, "failed": 0},
-        ]
+    queues = {
+        name: {"name": name, "pending": 0, "active": 0, "completed": 0, "failed": 0}
+        for name in celery_app.conf.task_queues
+    }
+    for task in task_history(http_request):
+        if task.queue not in queues or task.status == "cancelled":
+            continue
+        if task.status in PENDING_STATUSES:
+            counter = "pending"
+        else:
+            counter = task.status if task.ready else "active"
+        queues[task.queue][counter] += 1
+    return list(queues.values())
 
 
 @router.get(
@@ -106,7 +51,7 @@ async def get_queue_stats(
     summary="Get worker status",
     description="Get status of all Celery workers.",
 )
-async def get_workers(
+def get_workers(
     http_request: Request,
 ) -> list[dict[str, Any]]:
     """

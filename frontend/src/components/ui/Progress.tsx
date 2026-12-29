@@ -2,10 +2,10 @@
 
 import React from 'react';
 import { cn } from '@/lib/utils';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 
 interface ProgressProps {
-  value: number;
+  value?: number;
   max?: number;
   size?: 'sm' | 'md' | 'lg';
   color?: 'primary' | 'success' | 'warning' | 'error' | 'info';
@@ -27,7 +27,9 @@ const Progress: React.FC<ProgressProps> = ({
   striped = false,
   className,
 }) => {
-  const percentage = Math.min(Math.max((value / max) * 100, 0), 100);
+  const reduceMotion = useReducedMotion();
+  const shouldAnimate = animated && !reduceMotion;
+  const percentage = value === undefined ? undefined : Math.min(Math.max((value / max) * 100, 0), 100);
 
   const sizes = {
     sm: 'h-1.5',
@@ -50,27 +52,34 @@ const Progress: React.FC<ProgressProps> = ({
           <span className="text-sm font-medium text-surface-700">
             {label || 'Progress'}
           </span>
-          {showLabel && (
+          {showLabel && percentage !== undefined && (
             <span className="text-sm text-surface-500">{Math.round(percentage)}%</span>
           )}
         </div>
       )}
       <div
+        role="progressbar"
+        aria-label={label || 'Progress'}
+        aria-valuenow={percentage === undefined ? undefined : Math.round(percentage)}
         className={cn(
           'w-full bg-surface-200 rounded-full overflow-hidden',
           sizes[size]
         )}
       >
-        <motion.div
-          initial={animated ? { width: 0 } : false}
-          animate={{ width: `${percentage}%` }}
-          transition={{ duration: 0.5, ease: 'easeOut' }}
-          className={cn(
-            'h-full rounded-full',
-            colors[color],
-            striped && 'bg-striped'
-          )}
-        />
+        {percentage === undefined ? (
+          <motion.div
+            className={cn('h-full w-1/3 rounded-full', colors[color])}
+            animate={shouldAnimate ? { x: ['-100%', '300%'] } : { x: '100%' }}
+            transition={shouldAnimate ? { duration: 1.5, ease: 'linear', repeat: Infinity } : { duration: 0 }}
+          />
+        ) : (
+          <motion.div
+            initial={shouldAnimate ? { width: 0 } : false}
+            animate={{ width: `${percentage}%` }}
+            transition={{ duration: shouldAnimate ? 0.5 : 0, ease: 'easeOut' }}
+            className={cn('h-full rounded-full', colors[color], striped && 'bg-striped')}
+          />
+        )}
       </div>
     </div>
   );

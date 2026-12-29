@@ -14,7 +14,7 @@ import {
   Table as TableIcon,
   ClipboardList,
 } from 'lucide-react';
-import { Card, CardHeader, CardContent, Select, Input } from '@/components/ui';
+import { Card, CardHeader, CardContent, Select } from '@/components/ui';
 import type { SelectOption } from '@/components/ui';
 import { MODE_LABELS, type ModeKey } from '@/lib/branding';
 import type { ExportFormat, ExtractionMode, ProcessingPriority } from '@/types/api';
@@ -36,11 +36,8 @@ export interface UploadOptions {
   priority: ProcessingPriority;
   extractionMode: ExtractionMode;
   maskPhi: boolean;
-  outputDir: string;
   // WS-3: empty = auto-detect; else override the analyzer's choice.
   modalityOverride: Modality[];
-  // WS-6: null = use server default; true/false = per-request override.
-  phiMode: boolean | null;
   // Phase K: top-level mode chip. ``auto`` lets the analyzer detect the
   // profile; ``healthcare`` and ``general`` force a specific profile.
   mode: ModeKey;
@@ -69,9 +66,7 @@ const UploadOptionsComponent: React.FC<UploadOptionsProps> = ({
   const formatOptions: SelectOption[] = [
     { value: 'json', label: 'JSON', icon: <FileOutput className="w-4 h-4" /> },
     { value: 'excel', label: 'Excel (.xlsx)', icon: <FileOutput className="w-4 h-4" /> },
-    { value: 'markdown', label: 'Markdown', icon: <FileOutput className="w-4 h-4" /> },
     { value: 'both', label: 'JSON + Excel', icon: <FileOutput className="w-4 h-4" /> },
-    { value: 'all', label: 'All Formats', icon: <FileOutput className="w-4 h-4" /> },
   ];
 
   const priorityOptions: SelectOption[] = [
@@ -123,17 +118,6 @@ const UploadOptionsComponent: React.FC<UploadOptionsProps> = ({
     updateOption('modalityOverride', next);
   };
 
-  const phiModeOptions: SelectOption[] = [
-    { value: 'auto', label: 'Server default (auto)' },
-    { value: 'on', label: 'Force PHI redaction' },
-    { value: 'off', label: 'Bypass PHI redaction' },
-  ];
-  const phiModeValue =
-    options.phiMode === null || options.phiMode === undefined
-      ? 'auto'
-      : options.phiMode
-      ? 'on'
-      : 'off';
 
   // Phase K — top-level mode chips. Defaults to ``auto`` so existing
   // behaviour is preserved when the user doesn't touch the row.
@@ -224,16 +208,6 @@ const UploadOptionsComponent: React.FC<UploadOptionsProps> = ({
           onChange={(value) => updateOption('priority', value as ProcessingPriority)}
         />
 
-        {/* Output Directory */}
-        <Input
-          label="Output Directory"
-          value={options.outputDir}
-          onChange={(e) => updateOption('outputDir', e.target.value)}
-          placeholder="./output"
-          hint="Where to save the exported files"
-          leftIcon={<FileOutput className="w-4 h-4" />}
-        />
-
         {/* WS-3: modality override chips (multi-select). Empty = auto-detect. */}
         <div className="space-y-2">
           <div className="flex items-baseline justify-between">
@@ -247,7 +221,7 @@ const UploadOptionsComponent: React.FC<UploadOptionsProps> = ({
             </span>
           </div>
           <p className="text-xs text-surface-500">
-            Override how the document is preprocessed and prompted. Pick none to let the analyzer choose.
+            Tell the extractor which document features to prioritize. Leave empty for automatic detection.
           </p>
           <div className="flex flex-wrap gap-2">
             {MODALITY_CHIPS.map((chip) => {
@@ -272,44 +246,33 @@ const UploadOptionsComponent: React.FC<UploadOptionsProps> = ({
           </div>
         </div>
 
-        {/* PHI Masking Toggle (export-time defence-in-depth) */}
-        <div className="flex items-center justify-between p-4 bg-surface-50 rounded-xl">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-success-100 flex items-center justify-center">
-              <Shield className="w-5 h-5 text-success-600" />
+        {
+          <div className="flex items-center justify-between p-4 bg-surface-50 rounded-xl">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-lg bg-success-100 flex items-center justify-center">
+                <Shield className="w-5 h-5 text-success-600" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-surface-900">
+                  Mask PHI in saved results and exports
+                </p>
+                <p className="text-xs text-surface-500">
+                  Reprocessing a protected upload requires uploading the original again.
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-sm font-medium text-surface-900">
-                Mask PHI in exports
-              </p>
-              <p className="text-xs text-surface-500">
-                Regex-based redaction of names / SSN / email / phone in JSON / Excel / Markdown.
-              </p>
-            </div>
+            <label className="relative inline-flex items-center cursor-pointer">
+              <input
+                type="checkbox"
+                aria-label="Mask PHI in saved results and exports"
+                checked={options.maskPhi}
+                onChange={(e) => updateOption('maskPhi', e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-surface-300 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary-500 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-surface-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-600"></div>
+            </label>
           </div>
-          <label className="relative inline-flex items-center cursor-pointer">
-            <input
-              type="checkbox"
-              checked={options.maskPhi}
-              onChange={(e) => updateOption('maskPhi', e.target.checked)}
-              className="sr-only peer"
-            />
-            <div className="w-11 h-6 bg-surface-300 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary-500 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-surface-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-600"></div>
-          </label>
-        </div>
-
-        {/* WS-6: PHI mode tri-state (server default / force on / force off) */}
-        <Select
-          label="PHI Mode (extraction-time)"
-          options={phiModeOptions}
-          value={phiModeValue}
-          onChange={(value) => {
-            const next: boolean | null =
-              value === 'auto' ? null : value === 'on' ? true : false;
-            updateOption('phiMode', next);
-          }}
-          hint="Routes extracted strings through the openai/privacy-filter token classifier (or regex fallback) before storage."
-        />
+        }
       </CardContent>
     </Card>
   );

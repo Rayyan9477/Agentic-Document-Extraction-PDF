@@ -10,6 +10,7 @@ export type TaskStatus =
   | 'completed'
   | 'failed'
   | 'retrying'
+  | 'cancelling'
   | 'cancelled';
 
 export type ConfidenceLevel = 'high' | 'medium' | 'low';
@@ -21,6 +22,38 @@ export type ExtractionMode = 'single' | 'multi' | 'auto';
 export type ProcessingPriority = 'low' | 'normal' | 'high';
 
 export type PreviewStyle = 'simple' | 'detailed' | 'summary' | 'technical';
+
+export interface EobOptions {
+  fields: { id: string; label: string }[];
+  presets: { id: string; label: string; fields: string[] }[];
+}
+
+export interface EraIssue {
+  code: string;
+  segment: number;
+  message: string;
+}
+
+export interface EobClaim {
+  number: number;
+  outcome: 'passed' | 'needs_review';
+  issues: EraIssue[];
+  fields: {
+    id: string;
+    label: string;
+    hidden: boolean;
+    entries: { value: string; source: string }[];
+  }[];
+}
+
+export interface EobDraft {
+  outcome: 'passed' | 'needs_review' | 'invalid';
+  issues: EraIssue[];
+  claims: EobClaim[];
+  instructions_need_review: boolean;
+  can_download: boolean;
+  download_masks_identifiers: boolean;
+}
 
 // Field Result
 export interface FieldResult {
@@ -44,6 +77,7 @@ export interface ValidationResult {
 
 // Processing Metadata
 export interface ProcessingMetadata {
+  document_type?: string;
   processing_time_ms: number;
   vlm_calls: number;
   retries: number;
@@ -78,6 +112,15 @@ export interface ProcessResponse {
   requires_human_review: boolean;
   human_review_reason?: string;
   output_path?: string;
+  document_name?: string | null;
+  records?: Array<{
+    record_id: number;
+    page_number: number;
+    fields: Record<string, unknown>;
+    confidence?: number;
+  }>;
+  can_reprocess?: boolean;
+  phi_protected?: boolean;
   errors: string[];
   warnings: string[];
 }
@@ -129,6 +172,9 @@ export interface TaskStatusResponse {
   status: TaskStatus;
   ready: boolean;
   successful?: boolean;
+  document_name?: string | null;
+  submitted_at?: string | null;
+  processing_id?: string | null;
   progress?: {
     current: number;
     total: number;
@@ -172,9 +218,10 @@ export interface HealthResponse {
 }
 
 export interface ComponentHealth {
-  status: 'healthy' | 'degraded' | 'unhealthy';
+  status?: 'healthy' | 'degraded' | 'unhealthy' | 'disabled' | 'not_configured' | 'unknown';
   latency_ms?: number;
   error?: string;
+  message?: string;
   [key: string]: unknown;
 }
 
@@ -209,6 +256,7 @@ export interface QueueStats {
   name: string;
   pending: number;
   active: number;
+  completed: number;
   reserved: number;
   scheduled: number;
 }
@@ -244,14 +292,10 @@ export interface User {
 
 // Dashboard Metrics
 export interface DashboardMetrics {
-  documents_processed_today: number;
-  documents_processed_week: number;
-  success_rate: number;
-  average_processing_time: number;
-  active_tasks: number;
-  pending_tasks: number;
-  failed_tasks_today: number;
-  human_review_pending: number;
+  completed_tasks_today: number | null;
+  active_tasks: number | null;
+  pending_tasks: number | null;
+  failed_tasks_today: number | null;
 }
 
 // Recent Activity
@@ -261,7 +305,7 @@ export interface RecentActivity {
   description: string;
   timestamp: string;
   status: TaskStatus;
-  document_name?: string;
+  document_name?: string | null;
 }
 
 // ─── Multi-Record Types ───

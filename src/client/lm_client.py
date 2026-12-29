@@ -9,6 +9,7 @@ comprehensive error handling.
 import asyncio
 import base64
 import json
+import logging
 import re
 import threading
 import time
@@ -267,6 +268,8 @@ class LMStudioClient:
         max_retries: int | None = None,
         retry_min_wait: int | None = None,
         retry_max_wait: int | None = None,
+        *,
+        reasoning_effort: str | None = None,
     ) -> None:
         """
         Initialize the LM Studio client.
@@ -280,11 +283,19 @@ class LMStudioClient:
             max_retries: Maximum retry attempts. Defaults to settings.
             retry_min_wait: Minimum retry wait in seconds. Defaults to settings.
             retry_max_wait: Maximum retry wait in seconds. Defaults to settings.
+            reasoning_effort: Optional reasoning effort for the default model.
         """
         settings = get_settings()
 
         self._base_url = base_url or str(settings.lm_studio.base_url)
         self._model = model or settings.lm_studio.model
+        self._reasoning_effort = reasoning_effort
+        if (
+            self._reasoning_effort is None
+            and self._base_url.rstrip("/") == str(settings.lm_studio.base_url).rstrip("/")
+            and self._model == settings.lm_studio.model
+        ):
+            self._reasoning_effort = settings.lm_studio.reasoning_effort
         self._max_tokens = max_tokens or settings.lm_studio.max_tokens
         self._temperature = temperature or settings.lm_studio.temperature
         self._timeout = timeout or settings.lm_studio.timeout
@@ -323,7 +334,7 @@ class LMStudioClient:
             retry=retry_if_exception_type(
                 (APIConnectionError, APITimeoutError, RateLimitError)
             ),
-            before_sleep=before_sleep_log(logger, "WARNING"),
+            before_sleep=before_sleep_log(logger, logging.WARNING),
             reraise=True,
         )
 
@@ -596,9 +607,8 @@ class LMStudioClient:
         if response_format is not None:
             api_kwargs["response_format"] = response_format
 
-        # vLLM-specific extras (e.g. ``{"guided_json": ...,
-        # "guided_decoding_backend": "xgrammar"}``) flow through here.
-        # LM Studio ignores unknown extra_body fields per OpenAI-compat.
+        if self._reasoning_effort is not None and (model is None or model == self._model):
+            extra_body = {"reasoning_effort": self._reasoning_effort, **(extra_body or {})}
         if extra_body is not None:
             api_kwargs["extra_body"] = extra_body
 
@@ -799,6 +809,11 @@ class LMStudioClient:
                 messages=messages,
                 max_tokens=request.max_tokens,
                 temperature=request.temperature,
+                extra_body=(
+                    {"reasoning_effort": self._reasoning_effort}
+                    if self._reasoning_effort is not None
+                    else None
+                ),
             )
 
             latency_ms = int((time.perf_counter() - start_time) * 1000)

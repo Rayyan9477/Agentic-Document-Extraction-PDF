@@ -419,6 +419,7 @@ def create_app(
     from src.api.routes.auth import router as auth_router
     from src.api.routes.dashboard import router as dashboard_router
     from src.api.routes.documents import router as documents_router
+    from src.api.routes.era_eob import router as era_eob_router
     from src.api.routes.health import router as health_router
     from src.api.routes.queue import router as queue_router
     from src.api.routes.schemas import router as schemas_router
@@ -427,6 +428,7 @@ def create_app(
 
     app.include_router(auth_router, prefix="/api/v1", tags=["Authentication"])
     app.include_router(documents_router, prefix="/api/v1", tags=["Documents"])
+    app.include_router(era_eob_router, prefix="/api/v1", tags=["ERA to EOB"])
     app.include_router(tasks_router, prefix="/api/v1", tags=["Tasks"])
     app.include_router(health_router, prefix="/api/v1", tags=["Health"])
     app.include_router(schemas_router, prefix="/api/v1", tags=["Schemas"])

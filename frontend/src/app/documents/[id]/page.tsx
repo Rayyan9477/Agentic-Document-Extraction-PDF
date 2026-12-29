@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
+import toast from 'react-hot-toast';
 import {
   ArrowLeft,
   FileText,
@@ -172,10 +173,9 @@ export default function DocumentDetailPage() {
     data: document,
     isLoading,
     error,
-    refetch,
   } = useQuery({
-    queryKey: ['document', processingId],
-    queryFn: () => documentsApi.get(processingId),
+    queryKey: ['document', processingId, maskPhi],
+    queryFn: () => documentsApi.get(processingId, maskPhi),
     retry: 1,
   });
 
@@ -193,22 +193,26 @@ export default function DocumentDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['documents'] });
       router.push('/documents');
     },
+    onError: (error) => toast.error(error.message),
   });
 
   // Reprocess mutation
   const reprocessMutation = useMutation({
     mutationFn: () => documentsApi.reprocess(processingId),
     onSuccess: () => {
-      refetch();
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      toast.success('Document queued for reprocessing');
+      router.push('/tasks');
     },
+    onError: (error) => toast.error(error.message),
   });
 
   // Export handlers
   const handleExport = async (format: 'json' | 'excel' | 'markdown' | 'fhir') => {
     try {
-      await exportApi.download(processingId, format);
+      await exportApi.download(processingId, format, maskPhi);
     } catch (error) {
-      console.error('Export failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Export failed');
     }
   };
 
@@ -224,16 +228,6 @@ export default function DocumentDetailPage() {
   // Human review handler - opens review workflow modal
   const handleStartReview = () => {
     setShowReviewModal(true);
-  };
-
-  // Mark review as complete (would typically call an API)
-  const handleCompleteReview = async (approved: boolean, notes: string) => {
-    // TODO: Implement API call to mark review as complete
-    // For now, close modal and show success message
-    console.log('Review completed:', { processingId, approved, notes });
-    setShowReviewModal(false);
-    // Refresh document data to get updated review status
-    refetch();
   };
 
   if (isLoading) {
@@ -273,10 +267,12 @@ export default function DocumentDetailPage() {
     );
   }
 
-  const fieldCount = Object.keys(document.field_metadata || {}).length;
-  const highConfidenceFields = Object.values(document.field_metadata || {}).filter(
-    (f) => f.confidence >= 0.85
-  ).length;
+  const records = document.records ?? [];
+  const fieldCount = records.length
+    ? records.reduce((count, record) => count + Object.keys(record.fields).length, 0)
+    : Object.keys(document.field_metadata || {}).length;
+  const confidenceEntries = records.length ? records : Object.values(document.field_metadata || {});
+  const highConfidenceCount = confidenceEntries.filter(({ confidence }) => (confidence ?? 0) >= 0.85).length;
   const validationIssues = document.validation?.errors?.length || 0;
 
   return (
@@ -299,7 +295,7 @@ export default function DocumentDetailPage() {
             </div>
             <div>
               <h1 className="text-xl font-bold text-surface-900 flex items-center gap-2">
-                Document Details
+                {document.document_name || 'Document Details'}
                 <Badge variant={document.status === 'completed' ? 'success' : 'default'}>
                   {getStatusText(document.status)}
                 </Badge>
@@ -309,7 +305,7 @@ export default function DocumentDetailPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Tooltip content={maskPhi ? 'Show PHI' : 'Mask PHI'}>
+            {(maskPhi || !document.phi_protected) && <Tooltip content={maskPhi ? 'Show PHI' : 'Mask PHI'}>
               <Button
                 variant="secondary"
                 size="icon"
@@ -317,15 +313,15 @@ export default function DocumentDetailPage() {
               >
                 {maskPhi ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </Button>
-            </Tooltip>
-            <Button
+            </Tooltip>}
+            {document.can_reprocess && <Button
               variant="secondary"
               leftIcon={<RefreshCw className="w-4 h-4" />}
               onClick={() => reprocessMutation.mutate()}
               disabled={reprocessMutation.isPending}
             >
               {reprocessMutation.isPending ? 'Reprocessing...' : 'Reprocess'}
-            </Button>
+            </Button>}
             <Button
               variant="secondary"
               leftIcon={<Download className="w-4 h-4" />}
@@ -389,8 +385,10 @@ export default function DocumentDetailPage() {
                 <CheckCircle className="w-5 h-5 text-success-600" />
               </div>
               <div>
-                <p className="text-2xl font-bold text-surface-900">{highConfidenceFields}</p>
-                <p className="text-sm text-surface-500">High Confidence</p>
+                <p className="text-2xl font-bold text-surface-900">{highConfidenceCount}</p>
+                <p className="text-sm text-surface-500">
+                  {records.length ? 'High Confidence Records' : 'High Confidence Fields'}
+                </p>
               </div>
             </div>
           </Card>
@@ -434,7 +432,7 @@ export default function DocumentDetailPage() {
               </p>
             </div>
             <Button variant="secondary" onClick={handleStartReview}>
-              Start Review
+              View Review Details
             </Button>
           </motion.div>
         )}
@@ -455,15 +453,32 @@ export default function DocumentDetailPage() {
                   overlay + provenance timeline. Requires V3
                   dual-VLM extraction; surfaces an empty state for
                   legacy single-VLM documents. */}
-              <SourceViewTab processingId={document.processing_id} />
+              {document.phi_protected ? (
+                <p className="text-sm text-surface-500">Source pages are unavailable in the masked view.</p>
+              ) : <SourceViewTab processingId={document.processing_id} />}
             </TabsContent>
 
             <TabsContent value="fields" className="p-6">
               <div className="space-y-4">
+                {records.map((record) => (
+                  <Card key={record.record_id} variant="default" padding="md">
+                    <h3 className="font-medium text-surface-900">Record {record.record_id} · Page {record.page_number}</h3>
+                    <dl className="mt-3 grid gap-3 sm:grid-cols-2">
+                      {Object.entries(record.fields).map(([name, value]) => (
+                        <div key={name} className="min-w-0">
+                          <dt className="text-sm text-surface-500">{name}</dt>
+                          <dd className="break-words text-surface-900">
+                            {value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </Card>
+                ))}
                 {Object.entries(document.field_metadata || {}).map(([name, result]) => (
                   <FieldCard key={name} name={name} result={result} maskPhi={maskPhi} />
                 ))}
-                {Object.keys(document.field_metadata || {}).length === 0 && (
+                {!records.length && Object.keys(document.field_metadata || {}).length === 0 && (
                   <div className="text-center py-12 text-surface-500">
                     No fields extracted from this document.
                   </div>
@@ -626,7 +641,7 @@ export default function DocumentDetailPage() {
         >
           <div className="space-y-4">
             <p className="text-surface-600">
-              Are you sure you want to delete this document? This action cannot be undone.
+              Delete this saved result and remove it from document history?
             </p>
             <div className="flex justify-end gap-3">
               <Button variant="secondary" onClick={() => setShowDeleteModal(false)}>
@@ -649,18 +664,13 @@ export default function DocumentDetailPage() {
           onClose={() => setShowReviewModal(false)}
           title="Human Review"
         >
-          <HumanReviewForm
-            document={document}
-            onSubmit={handleCompleteReview}
-            onCancel={() => setShowReviewModal(false)}
-          />
+          <HumanReviewDetails document={document} onClose={() => setShowReviewModal(false)} />
         </Modal>
       </div>
     </AppLayout>
   );
 }
 
-// Human Review Form Component
 interface DocumentDetail {
   human_review_reason?: string;
   field_metadata?: Record<
@@ -669,25 +679,12 @@ interface DocumentDetail {
   >;
 }
 
-interface HumanReviewFormProps {
+interface HumanReviewDetailsProps {
   document: DocumentDetail;
-  onSubmit: (approved: boolean, notes: string) => void;
-  onCancel: () => void;
+  onClose: () => void;
 }
 
-function HumanReviewForm({ document, onSubmit, onCancel }: HumanReviewFormProps) {
-  const [notes, setNotes] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const handleSubmit = async (approved: boolean) => {
-    setIsSubmitting(true);
-    try {
-      await onSubmit(approved, notes);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
+function HumanReviewDetails({ document, onClose }: HumanReviewDetailsProps) {
   return (
     <div className="space-y-4">
       {/* Review Reason */}
@@ -715,40 +712,8 @@ function HumanReviewForm({ document, onSubmit, onCancel }: HumanReviewFormProps)
         </div>
       </div>
 
-      {/* Review Notes */}
-      <div>
-        <label htmlFor="review-notes" className="block text-sm font-medium text-surface-700 mb-1">
-          Review Notes (optional)
-        </label>
-        <textarea
-          id="review-notes"
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="Add any notes about your review..."
-          className="w-full px-3 py-2 border border-surface-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm"
-          rows={3}
-        />
-      </div>
-
-      {/* Action Buttons */}
-      <div className="flex justify-end gap-3 pt-2">
-        <Button variant="secondary" onClick={onCancel} disabled={isSubmitting}>
-          Cancel
-        </Button>
-        <Button
-          variant="danger"
-          onClick={() => handleSubmit(false)}
-          disabled={isSubmitting}
-        >
-          Reject
-        </Button>
-        <Button
-          variant="primary"
-          onClick={() => handleSubmit(true)}
-          disabled={isSubmitting}
-        >
-          Approve
-        </Button>
+      <div className="flex justify-end pt-2">
+        <Button variant="secondary" onClick={onClose}>Close</Button>
       </div>
     </div>
   );

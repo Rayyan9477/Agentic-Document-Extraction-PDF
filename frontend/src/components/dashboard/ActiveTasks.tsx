@@ -4,19 +4,21 @@ import React from 'react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
 import { FileText, ArrowRight, Clock } from 'lucide-react';
-import { Card, CardHeader, CardContent, Button, StatusBadge, Progress, Skeleton } from '@/components/ui';
+import { Card, CardHeader, CardContent, Button, StatusBadge, Skeleton } from '@/components/ui';
+import { TaskProgress } from '@/components/documents/TaskProgress';
 import type { TaskStatusResponse } from '@/types/api';
 
 interface ActiveTasksProps {
   tasks?: TaskStatusResponse[];
   loading?: boolean;
+  title?: string;
 }
 
-const ActiveTasks: React.FC<ActiveTasksProps> = ({ tasks = [], loading = false }) => {
+const ActiveTasks: React.FC<ActiveTasksProps> = ({ tasks = [], loading = false, title = 'Active Tasks' }) => {
   if (loading) {
     return (
       <Card variant="elevated" padding="md">
-        <CardHeader title="Active Tasks" />
+        <CardHeader title={title} />
         <CardContent className="mt-4 space-y-4">
           {[...Array(3)].map((_, i) => (
             <div key={i} className="p-4 border rounded-xl space-y-3">
@@ -36,8 +38,8 @@ const ActiveTasks: React.FC<ActiveTasksProps> = ({ tasks = [], loading = false }
   return (
     <Card variant="elevated" padding="md">
       <CardHeader
-        title="Active Tasks"
-        description={`${tasks.length} task${tasks.length !== 1 ? 's' : ''} in progress`}
+        title={title}
+        description={`${tasks.length} task${tasks.length !== 1 ? 's' : ''} queued or in progress`}
         action={
           <Link href="/tasks">
             <Button variant="ghost" size="sm" rightIcon={<ArrowRight className="w-4 h-4" />}>
@@ -74,29 +76,14 @@ const ActiveTasks: React.FC<ActiveTasksProps> = ({ tasks = [], loading = false }
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-surface-900 truncate">
-                        Task #{task.task_id.slice(0, 8)}...
-                      </p>
-                      <p className="text-xs text-surface-500">
-                        {task.progress?.stage || 'Processing'}
+                        {task.document_name || `Task #${task.task_id.slice(0, 8)}…`}
                       </p>
                     </div>
                   </div>
                   <StatusBadge status={task.status} size="sm" />
                 </div>
 
-                {task.progress && (
-                  <div className="mt-3">
-                    <Progress
-                      value={task.progress.current}
-                      max={task.progress.total}
-                      size="sm"
-                      color="primary"
-                    />
-                    <p className="mt-1 text-xs text-surface-500">
-                      {task.progress.current} of {task.progress.total} completed
-                    </p>
-                  </div>
-                )}
+                <TaskProgress task={task} />
               </motion.div>
             ))}
           </div>

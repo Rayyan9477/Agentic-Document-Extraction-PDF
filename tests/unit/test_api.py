@@ -5,7 +5,9 @@ Tests FastAPI endpoints, request/response models,
 and error handling.
 """
 
+import json
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -37,6 +39,105 @@ def client(app: Any) -> TestClient:
     return TestClient(app)
 
 
+def test_upload_reports_unavailable_queue_without_publishing(client: TestClient) -> None:
+    with patch("src.queue.is_redis_available", return_value=False), patch(
+        "src.queue.process_document_task.apply_async"
+    ) as publish:
+        response = client.post(
+            "/api/v1/documents/upload",
+            files={"file": ("test-invoice.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+
+    assert response.status_code == 503
+    assert "processing queue is unavailable" in response.json()["detail"]
+    publish.assert_not_called()
+
+
+def test_task_views_show_queued_running_and_finished_uploads(client: TestClient) -> None:
+    submitted_at = datetime.now(UTC).isoformat()
+    details = [
+        json.dumps({"submitted_at": submitted_at, "document_name": f"{name}.pdf"})
+        for name in ("waiting", "running", "finished")
+    ]
+    with (
+        patch("src.queue.is_redis_available", return_value=True),
+        patch("src.queue.task_history.celery_app") as app_mock,
+    ):
+        backend = app_mock.backend
+        backend.decode.side_effect = json.loads
+        redis = backend.client
+        redis.zrevrangebyscore.return_value = [b"queued", b"running", b"finished"]
+        redis.scan_iter.return_value = []
+        read = redis.pipeline.return_value.__enter__.return_value
+        read.execute.return_value = [
+            details,
+            [
+                None,
+                json.dumps({"status": "processing", "updated_at": submitted_at}),
+                json.dumps({"status": "completed", "date_done": submitted_at}),
+            ],
+            [None, None, None],
+        ]
+
+        active = client.get("/api/v1/tasks/active")
+        history = client.get("/api/v1/tasks/history")
+        metrics = client.get("/api/v1/dashboard/metrics")
+        activity = client.get("/api/v1/dashboard/activity")
+        queues = client.get("/api/v1/queue/stats")
+
+    assert all(response.status_code == 200 for response in (active, history, metrics, activity, queues))
+    assert {item["task_id"]: item["status"] for item in active.json()} == {
+        "queued": "pending",
+        "running": "processing",
+    }
+    assert {item["document_name"]: item["status"] for item in history.json()} == {
+        "waiting.pdf": "pending",
+        "running.pdf": "processing",
+        "finished.pdf": "completed",
+    }
+    assert metrics.json()["queue"]["active_tasks"] == 1
+    assert metrics.json()["queue"]["pending_tasks"] == 1
+    assert metrics.json()["processing"]["completed_tasks_today"] == 1
+    assert metrics.json()["processing"]["failed_tasks_today"] == 0
+    assert {item["status"] for item in activity.json()} == {"pending", "processing", "completed"}
+    document_queue = next(queue for queue in queues.json() if queue["name"] == "document_processing")
+    assert (document_queue["pending"], document_queue["active"], document_queue["completed"]) == (1, 1, 1)
+
+
+def test_dashboard_metrics_are_unavailable_when_queue_is_down(client: TestClient) -> None:
+    with patch("src.queue.is_redis_available", return_value=False):
+        metrics = client.get("/api/v1/dashboard/metrics").json()
+
+    assert metrics["queue"]["active_tasks"] is None
+    assert metrics["processing"]["completed_tasks_today"] is None
+    assert metrics["processing"]["success_rate"] is None
+
+
+def test_queue_health_uses_redis_and_worker_replies() -> None:
+    from src.api.routes.health import _check_redis_health, _check_worker_health
+
+    with (
+        patch("redis.Redis.from_url") as redis_factory,
+        patch("src.queue.celery_app.celery_app.control.inspect") as inspect,
+    ):
+        redis = redis_factory.return_value.__enter__.return_value
+        redis.ping.return_value = True
+        ping = inspect.return_value.ping
+        ping.return_value = {"worker": {"ok": "pong"}}
+
+        assert _check_redis_health()["status"] == "healthy"
+        assert _check_worker_health(True)["worker_count"] == 1
+
+        ping.return_value = {}
+        assert _check_worker_health(True)["status"] == "degraded"
+
+        redis.ping.return_value = False
+        assert _check_redis_health()["status"] == "degraded"
+        inspect.reset_mock()
+        assert _check_worker_health(False)["status"] == "degraded"
+        inspect.assert_not_called()
+
+
 class TestProcessRequest:
     """Test cases for ProcessRequest model."""
 
@@ -64,7 +165,7 @@ class TestProcessRequest:
 
     def test_invalid_pdf_extension(self) -> None:
         """Test validation of PDF extension."""
-        with pytest.raises(ValueError, match="pdf extension"):
+        with pytest.raises(ValueError, match="supported document extension"):
             ProcessRequest(pdf_path="/test/sample.txt")
 
     def test_async_with_callback(self) -> None:
@@ -102,7 +203,7 @@ class TestBatchProcessRequest:
 
     def test_invalid_extension_in_batch(self) -> None:
         """Test validation of extensions in batch."""
-        with pytest.raises(ValueError, match="pdf extension"):
+        with pytest.raises(ValueError, match="supported document extension"):
             BatchProcessRequest(
                 pdf_paths=["/test/doc1.pdf", "/test/doc2.txt"],
                 output_dir="/output",
@@ -190,7 +291,7 @@ class TestDocumentEndpoints:
         assert response.status_code == 400
         assert "invalid" in response.json()["detail"].lower()
 
-    @patch("src.queue.tasks.process_document_task")
+    @patch("src.queue.task_history.submit_document_task")
     def test_process_document_async(
         self,
         mock_task: MagicMock,
@@ -204,7 +305,7 @@ class TestDocumentEndpoints:
         try:
             mock_async_result = MagicMock()
             mock_async_result.id = "task-123"
-            mock_task.delay.return_value = mock_async_result
+            mock_task.return_value = mock_async_result
 
             response = client.post(
                 "/api/v1/documents/process",

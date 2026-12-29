@@ -330,6 +330,8 @@ class LMStudioSettings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="LM_STUDIO_",
+        env_file=".env",
+        env_file_encoding="utf-8",
         extra="ignore",
     )
 
@@ -340,6 +342,10 @@ class LMStudioSettings(BaseSettings):
     model: str = Field(
         default="qwen3-vl",
         description="Model identifier for VLM requests",
+    )
+    reasoning_effort: str | None = Field(
+        default=None,
+        description="Optional reasoning effort for the configured model, such as 'none'",
     )
     max_tokens: Annotated[int, Field(ge=1, le=32768)] = Field(
         default=4096,
@@ -782,6 +788,8 @@ class CelerySettings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="CELERY_",
+        env_file=".env",
+        env_file_encoding="utf-8",
         extra="ignore",
     )
 
@@ -805,13 +813,13 @@ class CelerySettings(BaseSettings):
         default=["json"],
         description="Accepted content types",
     )
-    task_time_limit: Annotated[int, Field(ge=60, le=3600)] = Field(
+    task_time_limit: Annotated[int, Field(ge=0, le=3600)] = Field(
         default=600,
-        description="Hard task time limit in seconds",
+        description="Hard task time limit in seconds, or 0 to disable",
     )
-    task_soft_time_limit: Annotated[int, Field(ge=60, le=3600)] = Field(
+    task_soft_time_limit: Annotated[int, Field(ge=0, le=3600)] = Field(
         default=540,
-        description="Soft task time limit in seconds",
+        description="Soft task time limit in seconds, or 0 to disable",
     )
 
 
@@ -1179,11 +1187,7 @@ class PHISettings(BaseSettings):
 
     enabled: bool = Field(
         default=False,
-        description=(
-            "Master flag. When False, PHI redaction never runs even if a "
-            "request sets phi_mode=True (callers must opt in via settings "
-            "AND request)."
-        ),
+        description="Default PHI redaction setting when the request does not specify an override.",
     )
     model_id: str = Field(
         default="openai/privacy-filter",

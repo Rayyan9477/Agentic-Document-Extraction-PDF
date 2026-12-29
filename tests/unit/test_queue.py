@@ -347,7 +347,8 @@ class TestTaskStatusFunctions:
         mock_result.ready.return_value = False
         mock_async_result.return_value = mock_result
 
-        result = cancel_task("test-task-789")
+        with patch("src.queue.tasks.request_task_cancellation", return_value=None):
+            result = cancel_task("test-task-789")
 
         mock_celery.control.revoke.assert_called_once_with(
             "test-task-789",
@@ -367,7 +368,8 @@ class TestTaskStatusFunctions:
         mock_result.ready.return_value = True
         mock_async_result.return_value = mock_result
 
-        result = cancel_task("test-task-completed")
+        with patch("src.queue.tasks.request_task_cancellation", return_value=None):
+            result = cancel_task("test-task-completed")
 
         assert result["cancelled"] is False
         assert "already completed" in result["reason"]

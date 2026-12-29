@@ -11,6 +11,7 @@ from __future__ import annotations
 import platform
 import sys
 from datetime import UTC, datetime
+from time import perf_counter
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -87,24 +88,37 @@ def _get_system_info() -> dict[str, Any]:
 
 
 def _check_redis_health() -> dict[str, Any]:
-    """Check Redis connectivity (optional - disabled by default)."""
-    # Redis/Celery is optional - return disabled status
-    return {
-        "status": "disabled",
-        "message": "Queue system disabled (synchronous processing mode)",
-    }
+    """Ping the Redis broker configured for Celery."""
+    from redis import Redis
+    from redis.exceptions import RedisError
+
+    from src.queue.celery_app import celery_app
+
+    started = perf_counter()
+    try:
+        with Redis.from_url(celery_app.conf.broker_url, socket_connect_timeout=1, socket_timeout=1) as redis:
+            if redis.ping():
+                return {"status": "healthy", "latency_ms": round((perf_counter() - started) * 1000)}
+    except (RedisError, OSError, ValueError):
+        logger.debug("redis_health_probe_failed")
+    return {"status": "degraded", "message": "Redis did not respond to the queue health check."}
 
 
-def _check_worker_health() -> dict[str, Any]:
-    """Check Celery worker health (optional - disabled by default)."""
-    # Workers are optional - return disabled status
-    return {
-        "status": "disabled",
-        "message": "Workers disabled (synchronous processing mode)",
-        "worker_count": 0,
-        "workers": [],
-        "active_tasks": 0,
-    }
+def _check_worker_health(redis_healthy: bool) -> dict[str, Any]:
+    """Probe worker availability without reporting a busy worker as stopped."""
+    from src.queue.celery_app import celery_app
+
+    if not redis_healthy:
+        return {"status": "degraded", "message": "Worker status requires a connection to Redis."}
+    try:
+        replies = celery_app.control.inspect(timeout=0.6).ping() or {}
+    except Exception:
+        logger.debug("worker_health_probe_failed")
+        replies = {}
+    workers = sorted(name for name, reply in replies.items() if reply.get("ok") == "pong")
+    if workers:
+        return {"status": "healthy", "worker_count": len(workers), "workers": workers}
+    return {"status": "degraded", "message": "No worker replied. A busy worker may be unable to respond."}
 
 
 def _check_vlm_health() -> dict[str, Any]:
@@ -138,6 +152,7 @@ def _check_vlm_health() -> dict[str, Any]:
                         "model": settings.lm_studio.model,
                         "available_models": model_names,
                         "connected": True,
+                        "message": "Model catalog reachable.",
                     }
         except urllib.error.URLError as e:
             return {
@@ -340,7 +355,7 @@ async def health_check(
     description="Get detailed health status of all components. Requires system:metrics permission.",
     dependencies=[Depends(require_permission(Permission.SYSTEM_METRICS))],
 )
-async def detailed_health_check(
+def detailed_health_check(
     http_request: Request,
 ) -> HealthResponse:
     """
@@ -354,13 +369,14 @@ async def detailed_health_check(
     """
     timestamp = datetime.now(UTC).isoformat()
 
+    redis = _check_redis_health()
     components: dict[str, dict[str, Any]] = {
         "api": {
             "status": "healthy",
             "version": API_VERSION,
         },
-        "redis": _check_redis_health(),
-        "workers": _check_worker_health(),
+        "redis": redis,
+        "workers": _check_worker_health(redis["status"] == "healthy"),
         "vlm": _check_vlm_health(),
         "system": _get_system_info(),
         "security": _check_security_components(),
@@ -587,7 +603,7 @@ async def active_alerts() -> dict[str, Any]:
     description="Check status of all external dependencies. Requires system:metrics permission.",
     dependencies=[Depends(require_permission(Permission.SYSTEM_METRICS))],
 )
-async def dependency_status() -> dict[str, Any]:
+def dependency_status() -> dict[str, Any]:
     """
     Check status of all external dependencies.
 
@@ -596,9 +612,10 @@ async def dependency_status() -> dict[str, Any]:
     """
     timestamp = datetime.now(UTC).isoformat()
 
+    redis = _check_redis_health()
     dependencies = {
-        "redis": _check_redis_health(),
-        "celery_workers": _check_worker_health(),
+        "redis": redis,
+        "celery_workers": _check_worker_health(redis["status"] == "healthy"),
         "vlm_api": _check_vlm_health(),
     }
 

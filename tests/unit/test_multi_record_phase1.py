@@ -382,11 +382,10 @@ class TestExponentialBackoff:
         assert reformulated[0], "Prompt should be reformulated after JSON parse error"
 
 
-class TestChainOfThoughtPrompts:
-    """Test that CoT prompts include step-by-step reasoning instructions."""
+class TestDocumentPrompts:
+    """Test classification and schema prompts and their results."""
 
-    def test_detect_document_type_cot(self):
-        """Test detect_document_type uses step-by-step prompting."""
+    def test_detect_document_type_requests_neutral_json(self):
         mock_client = MagicMock()
 
         mock_response = MagicMock()
@@ -402,22 +401,15 @@ class TestChainOfThoughtPrompts:
         extractor = MultiRecordExtractor(client=mock_client)
         result = extractor.detect_document_type("data:image/png;base64,fake")
 
-        # Verify step-by-step reasoning is in the prompt
-        call_args = mock_client.send_vision_request.call_args
-        request = call_args[0][0]
-        assert "step by step" in request.prompt.lower()
+        request = mock_client.send_vision_request.call_args.args[0]
+        assert "medical_superbill" not in request.prompt
+        assert "JSON object" in request.system_prompt
 
-        # Verify system prompt is used
-        assert request.system_prompt is not None
-        assert len(request.system_prompt) > 0
-
-        # Verify result fields
         assert "document_type" in result
         assert "entity_type" in result
         assert result["document_type"] == "medical_superbill"
 
-    def test_generate_schema_cot(self):
-        """Test generate_schema uses step-by-step prompting."""
+    def test_generate_schema_counts_returned_fields(self):
         mock_client = MagicMock()
 
         mock_response = MagicMock()
@@ -425,8 +417,8 @@ class TestChainOfThoughtPrompts:
         mock_response.parsed_json = {
             "schema_id": "test",
             "entity_type": "patient",
-            "fields": [],
-            "total_field_count": 0,
+            "fields": [{"field_name": "patient_name"}, {"field_name": "service_date"}],
+            "total_field_count": 10,
             "confidence": 0.9,
         }
         mock_client.send_vision_request.return_value = mock_response
@@ -438,13 +430,9 @@ class TestChainOfThoughtPrompts:
             "patient",
         )
 
-        # Verify step-by-step reasoning is in the prompt
-        call_args = mock_client.send_vision_request.call_args
-        request = call_args[0][0]
-        assert "step by step" in request.prompt.lower()
-
-        assert "schema_id" in result
-        assert "fields" in result
+        request = mock_client.send_vision_request.call_args.args[0]
+        assert "total_field_count" not in request.prompt
+        assert result["total_field_count"] == len(result["fields"]) == 2
 
 
 class TestOutputFormat:

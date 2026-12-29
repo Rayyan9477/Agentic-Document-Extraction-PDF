@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
+import toast from 'react-hot-toast';
 import {
   FileText,
   Upload,
@@ -24,6 +25,7 @@ import {
   StatusBadge,
   ConfidenceBadge,
   Dropdown,
+  EmptyState,
   NoDocumentsState,
   Skeleton,
 } from '@/components/ui';
@@ -34,13 +36,13 @@ import type { ProcessResponse } from '@/types/api';
 export default function DocumentsPage() {
   const [searchQuery, setSearchQuery] = useState('');
 
-  const { data: documents, isLoading } = useQuery({
+  const { data: documents, error, isLoading } = useQuery({
     queryKey: ['documents', 'recent'],
     queryFn: () => documentsApi.listRecent(),
   });
 
   const filteredDocuments = documents?.filter((doc) =>
-    doc.processing_id.toLowerCase().includes(searchQuery.toLowerCase())
+    `${doc.document_name ?? ''} ${doc.processing_id}`.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const handleExport = async (doc: ProcessResponse, format: 'json' | 'excel' | 'markdown') => {
@@ -55,7 +57,7 @@ export default function DocumentsPage() {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (error) {
-      console.error('Export failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Export failed');
     }
   };
 
@@ -86,7 +88,7 @@ export default function DocumentsPage() {
           <div className="flex flex-col sm:flex-row gap-4">
             <div className="flex-1">
               <Input
-                placeholder="Search by ID..."
+                placeholder="Search by name or ID..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 leftIcon={<Search className="w-4 h-4" />}
@@ -113,6 +115,8 @@ export default function DocumentsPage() {
                 </div>
               ))}
             </div>
+          ) : error ? (
+            <EmptyState title="Document history unavailable" description={error.message} />
           ) : filteredDocuments?.length === 0 ? (
             <div className="p-8">
               <NoDocumentsState
@@ -146,10 +150,10 @@ export default function DocumentsPage() {
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-surface-900 truncate">
-                        {truncate(doc.processing_id, 20)}
+                        {doc.document_name || truncate(doc.processing_id, 20)}
                       </p>
                       <p className="text-xs text-surface-500">
-                        {doc.metadata?.fields_extracted || 0} fields extracted
+                        {doc.metadata?.document_type || doc.processing_id}
                       </p>
                     </div>
                   </div>
@@ -185,10 +189,11 @@ export default function DocumentsPage() {
                     </Link>
                     <Dropdown
                       align="right"
+                      triggerLabel={`Actions for ${doc.document_name || doc.processing_id}`}
                       trigger={
-                        <Button variant="ghost" size="icon">
+                        <span className="rounded-lg p-2 hover:bg-surface-100">
                           <MoreVertical className="w-4 h-4" />
-                        </Button>
+                        </span>
                       }
                       items={[
                         {
@@ -206,12 +211,6 @@ export default function DocumentsPage() {
                           label: 'Export Excel',
                           icon: <Download className="w-4 h-4" />,
                           onClick: () => handleExport(doc, 'excel'),
-                        },
-                        { divider: true, label: '' },
-                        {
-                          label: 'Reprocess',
-                          icon: <Clock className="w-4 h-4" />,
-                          onClick: () => {},
                         },
                       ]}
                     />

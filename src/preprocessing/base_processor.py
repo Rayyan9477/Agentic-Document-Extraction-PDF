@@ -39,13 +39,15 @@ class FileFormat(str, Enum):
     X12 = "x12"
     EDI_835 = "835"
     EDI_837 = "837"
+    EDI_845 = "845"
 
 
 # Group formats by processor type
 IMAGE_FORMATS = {FileFormat.PNG, FileFormat.JPG, FileFormat.JPEG, FileFormat.TIFF, FileFormat.TIF, FileFormat.BMP}
 SPREADSHEET_FORMATS = {FileFormat.XLSX, FileFormat.CSV}
 DICOM_FORMATS = {FileFormat.DICOM, FileFormat.DICOM_ALT}
-EDI_FORMATS = {FileFormat.EDI, FileFormat.X12, FileFormat.EDI_835, FileFormat.EDI_837}
+EDI_FORMATS = {FileFormat.EDI, FileFormat.X12, FileFormat.EDI_835, FileFormat.EDI_837, FileFormat.EDI_845}
+EDI_EXTENSIONS = {f".{fmt.value}" for fmt in EDI_FORMATS}
 
 SUPPORTED_EXTENSIONS: set[str] = {f".{fmt.value}" for fmt in FileFormat}
 

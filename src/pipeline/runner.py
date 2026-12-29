@@ -117,6 +117,7 @@ class PipelineRunner:
         *,
         profile_override: str | None = None,
         modality_override: list[str] | None = None,
+        phi_mode: bool | None = None,
     ) -> ExtractionState:
         """
         Extract data from a PDF file.
@@ -163,6 +164,10 @@ class PipelineRunner:
             profile_override=profile_override,
             modality_override=modality_override,
         )
+        if custom_schema is not None:
+            initial_state["use_adaptive_extraction"] = False
+        if phi_mode is not None:
+            initial_state["phi_mode"] = phi_mode
 
         # Ensure workflow is ready
         self._ensure_workflow_initialized()
@@ -795,6 +800,9 @@ class PipelineRunner:
         max_fields_per_call: int = 10,
         enable_schema_decomposition: bool = True,
         enable_synthetic_examples: bool = False,
+        schema_override: dict[str, Any] | None = None,
+        profile_override: str | None = None,
+        modality_override: list[str] | None = None,
     ) -> "DocumentExtractionResult":
         """
         Extract multiple records per page from a PDF document.
@@ -843,6 +851,7 @@ class PipelineRunner:
             pdf_path=str(pdf_path),
             start_page=start_page,
             end_page=end_page,
+            schema_override=schema_override,
             enable_validation=enable_validation,
             enable_self_correction=enable_self_correction,
             enable_consensus=enable_consensus,
@@ -852,6 +861,13 @@ class PipelineRunner:
         page_images = self._load_and_convert_file(str(pdf_path))
 
         # Run multi-record extraction with Phase 2 + Phase 3 options
+        context = []
+        if profile_override:
+            from src.profiles.registry import get_profile
+
+            context.append(get_profile(profile_override).prompt_fragment)
+        if modality_override:
+            context.append("Document modalities to consider: " + ", ".join(modality_override))
         extractor = MultiRecordExtractor(
             client=self._client,
             enable_validation=enable_validation,
@@ -862,6 +878,7 @@ class PipelineRunner:
             max_fields_per_call=max_fields_per_call,
             enable_schema_decomposition=enable_schema_decomposition,
             enable_synthetic_examples=enable_synthetic_examples,
+            document_context="\n\n".join(context),
         )
         result = extractor.extract_document(
             page_images=page_images,

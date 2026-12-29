@@ -1,0 +1,155 @@
+from pathlib import Path
+from unicodedata import normalize
+from unittest.mock import Mock, patch
+
+import pymupdf
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from src.api.routes.auth import get_rbac_manager
+from src.api.routes.era_eob import router
+from src.export.era_eob import render_eob_html, render_eob_pdf
+from src.pipeline.era_eob import build_eob_draft, select_fields
+from src.security.rbac import Role, User
+
+
+PAID = (Path(__file__).resolve().parents[1] / "fixtures" / "era835" / "paid.835").read_text(encoding="utf-8")
+
+
+def test_field_instructions_handle_phrases_and_exclusions():
+    fields, unresolved = select_fields("instructions", "", [], "Show payer paid and deductible, but do not include patient name.")
+    assert fields == ["paid", "deductible"]
+    assert not unresolved
+
+    fields, unresolved = select_fields("instructions", "", [], "Show plan paid and appeal deadline.")
+    assert fields == ["paid"]
+    assert unresolved
+
+
+def test_draft_uses_explicit_amounts_and_source_segments():
+    content = PAID.replace("CAS*CO*45*50~", "SVC*HC:11111*200*120~\nCAS*CO*45*50~").replace(
+        "SE*6", "AMT*B6*150~\nLQ*HE*N115~\nSE*9",
+    )
+    result = build_eob_draft(content, ["paid", "allowed_amount", "deductible", "copay", "remarks"], hide_identifiers=False)
+    assert result["outcome"] == "passed"
+    rows = {row["id"]: row["entries"] for row in result["claims"][0]["fields"]}
+    assert rows["paid"] == [{"value": "120.00", "source": "CLP04@5"}]
+    assert rows["allowed_amount"] == [{"value": "150.00 · Service line 1", "source": "AMT02@9"}]
+    assert rows["deductible"] == [{"value": "30.00", "source": "CAS@8"}]
+    assert rows["copay"] == []
+    assert rows["remarks"] == [{"value": "N115", "source": "LQ02@10"}]
+    assert build_eob_draft(PAID, ["allowed_amount"], hide_identifiers=False)["claims"][0]["fields"][0]["entries"] == []
+
+
+def test_invalid_835_cannot_generate_a_draft_and_unbalanced_claim_is_flagged():
+    invalid = build_eob_draft(PAID.replace("ST*835", "ST*845"), ["paid"], hide_identifiers=False)
+    assert invalid["outcome"] == "invalid"
+    assert invalid["claims"] == []
+    review = build_eob_draft(PAID.replace("*120*30~", "*120*80~"), ["patient_share"], hide_identifiers=False)
+    assert review["claims"][0]["outcome"] == "needs_review"
+
+
+def test_reported_zero_is_distinct_from_a_missing_or_hidden_field():
+    denied = PAID.replace("BPR*I*120", "BPR*I*0").replace("*1*200*120*30", "*4*200*0*0").replace(
+        "CAS*CO*45*50~\nCAS*PR*1*30", "CAS*CO*96*200",
+    ).replace("SE*6", "SE*5")
+    result = build_eob_draft(denied, ["patient_share", "allowed_amount", "reference"], hide_identifiers=True)
+    assert result["outcome"] == "passed"
+    fields = {row["id"]: row for row in result["claims"][0]["fields"]}
+    assert fields["patient_share"]["entries"] == [{"value": "0.00", "source": "CLP05@5"}]
+    assert not fields["allowed_amount"]["hidden"] and fields["allowed_amount"]["entries"] == []
+    assert fields["reference"]["hidden"] and fields["reference"]["entries"] == []
+
+
+def test_pdf_tables_preserve_rows_across_pages():
+    entries = [{"value": f"DEMO-LINE-{number:03d}", "source": f"SVC@{number + 1}"} for number in range(75)]
+    claim = {
+        "number": 3,
+        "issues": [],
+        "fields": [{"id": "service_lines", "label": "Service lines", "entries": entries}],
+    }
+    html = render_eob_html(claim, [], False)
+    with pymupdf.open(stream=render_eob_pdf(html, 3), filetype="pdf") as document:
+        pages = [page.get_text() for page in document]
+    assert len(pages) > 1
+    assert "ERA source" in pages[0]
+    assert "Explanation of benefits - Claim 3" in pages[-1]
+    assert all(f"Page {index} of {len(pages)}" in page for index, page in enumerate(pages, 1))
+    extracted = "".join(pages)
+    assert all(extracted.count(entry["value"]) == 1 for entry in entries)
+
+
+def test_signed_in_viewer_can_preview_own_upload_with_auth_middleware_disabled():
+    app = FastAPI()
+    app.include_router(router)
+    viewer = User("test-user", "test-user", "test@example.com", "", roles={Role.VIEWER})
+    rbac = Mock()
+    rbac.tokens.validate_token.return_value = Mock(token_type="access", username=viewer.username)
+    rbac.users.get_user_by_username.return_value = viewer
+    app.dependency_overrides[get_rbac_manager] = lambda: rbac
+
+    headers = {"Authorization": "Bearer synthetic"}
+    with TestClient(app) as client, patch("src.api.routes.era_eob.protect_document", return_value=False):
+        assert client.get("/era-eob/options").status_code == 401
+        assert client.post("/era-eob/draft", files={"file": ("synthetic.835", PAID)}).status_code == 401
+        assert client.get("/era-eob/options", headers=headers).status_code == 200
+        response = client.post(
+            "/era-eob/draft",
+            files={"file": ("synthetic.835", PAID)},
+            data={"mode": "fields", "fields": ["reference", "paid"]},
+            headers=headers,
+        )
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json()["claims"][0]["fields"][1]["entries"][0]["value"] == "120.00"
+        assert response.json()["can_download"]
+        assert response.json()["download_masks_identifiers"]
+        assert "SYNTHETIC-001" in response.text
+        viewer_download = client.post("/era-eob/draft?download=html", files={"file": ("synthetic.835", PAID)}, headers=headers)
+        assert viewer_download.status_code == 200
+        assert "SYNTHETIC-001" not in viewer_download.text
+
+        viewer.roles = {Role.API_USER}  # Export permission without access to PHI.
+        masked = client.post("/era-eob/draft", files={"file": ("synthetic.835", PAID)}, headers=headers)
+        assert masked.status_code == 200
+        assert "SYNTHETIC-001" not in masked.text
+        assert masked.json()["claims"][0]["fields"][0]["hidden"]
+        assert masked.json()["can_download"]
+
+        html = client.post("/era-eob/draft?download=html", files={"file": ("synthetic.835", PAID)}, headers=headers)
+        assert html.status_code == 200
+        assert "Field not found in the ERA" in html.text
+
+        # A reviewed draft retains both the reconciliation note and the reported figure.
+        unmatched = PAID.replace("*120*30~", "*120*80~")
+        pdf = client.post("/era-eob/draft?download=pdf", files={"file": ("synthetic.835", unmatched)}, headers=headers)
+        assert pdf.status_code == 200
+        assert pdf.headers["content-type"] == "application/pdf"
+        assert pdf.headers["content-disposition"] == 'attachment; filename="eob-draft-claim-1.pdf"'
+        assert pdf.headers["cache-control"] == "no-store"
+        with pymupdf.open(stream=pdf.content, filetype="pdf") as document:
+            text = normalize("NFKC", " ".join(word[4] for page in document for word in page.get_text("words")))
+        assert "Draft only. Not a bill." in text
+        assert "Needs review" in text
+        assert "Reported patient responsibility differs from the PR adjustments." in text
+        assert "80.00 CLP05@5" in text
+        assert "Field not found in the ERA" in text
+        assert "SYNTHETIC-001" not in text
+
+        viewer.roles = {Role.ANALYST}
+        full_html = client.post("/era-eob/draft?download=html", files={"file": ("synthetic.835", PAID)}, headers=headers)
+        assert full_html.status_code == 200
+        assert "SYNTHETIC-001" in full_html.text
+
+        second = PAID.replace("SE*6", "CLP*SECOND-CLAIM*4*90*0*0~\nCAS*CO*96*90~\nSE*8")
+        second_pdf = client.post(
+            "/era-eob/draft?download=pdf&claim_number=2", files={"file": ("synthetic.835", second)}, headers=headers,
+        )
+        assert second_pdf.status_code == 200
+        with pymupdf.open(stream=second_pdf.content, filetype="pdf") as document:
+            second_text = "".join(page.get_text() for page in document)
+        assert "SECOND-CLAIM" in second_text
+        assert "SYNTHETIC-001" not in second_text
+
+        bad_claim = client.post("/era-eob/draft?download=pdf&claim_number=2", files={"file": ("synthetic.835", PAID)}, headers=headers)
+        assert bad_claim.status_code == 404

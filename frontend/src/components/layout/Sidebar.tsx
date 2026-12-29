@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard,
   FileText,
+  Receipt,
   Upload,
   ListTodo,
   Settings,
@@ -44,6 +45,11 @@ const navItems: NavItem[] = [
     label: 'Upload',
     href: '/documents/upload',
     icon: <Upload className="w-5 h-5" />,
+  },
+  {
+    label: 'ERA to EOB',
+    href: '/era-eob',
+    icon: <Receipt className="w-5 h-5" />,
   },
   {
     label: 'Task Queue',
@@ -110,14 +116,14 @@ const Sidebar: React.FC<SidebarProps> = ({
           'transition-all duration-base',
           'group relative',
           isActive
-            ? 'bg-accent-brand-soft text-accent-brand'
+            ? 'bg-accent-brand-soft text-primary-800 dark:text-primary-200'
             : 'text-text-secondary hover:bg-surface hover:text-text-primary'
         )}
       >
         <span
           className={cn(
             'flex-shrink-0 transition-colors',
-            isActive ? 'text-accent-brand' : 'text-text-muted group-hover:text-text-secondary'
+            !isActive && 'text-text-muted group-hover:text-text-secondary'
           )}
           aria-hidden="true"
         >

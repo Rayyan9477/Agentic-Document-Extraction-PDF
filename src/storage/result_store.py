@@ -8,6 +8,7 @@ retrieved later for preview and export operations.
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -83,8 +84,17 @@ class ResultStore:
         }
 
         with self._lock:
-            with open(result_path, "w", encoding="utf-8") as f:
-                json.dump(result_with_meta, f, indent=2, default=str)
+            temporary_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=result_path.parent, delete=False
+                ) as temporary:
+                    temporary_path = Path(temporary.name)
+                    json.dump(result_with_meta, temporary, indent=2, default=str)
+                temporary_path.replace(result_path)
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
 
         self._logger.info(
             "result_stored",
@@ -185,6 +195,8 @@ class ResultStore:
         self,
         limit: int = 100,
         offset: int = 0,
+        *,
+        visible_to: tuple[str | None, str | None] | None = None,
     ) -> list[dict[str, Any]]:
         """
         List stored results with pagination.
@@ -196,6 +208,8 @@ class ResultStore:
         Returns:
             List of result metadata dictionaries.
         """
+        if limit <= 0:
+            return []
         results = []
 
         try:
@@ -207,11 +221,18 @@ class ResultStore:
                 all_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
 
                 # Apply pagination
-                for file_path in all_files[offset : offset + limit]:
+                skipped = 0
+                for file_path in all_files:
                     try:
                         with open(file_path, encoding="utf-8") as f:
                             data = json.load(f)
 
+                        if visible_to is not None and not result_visible_to(data, *visible_to):
+                            continue
+                        if skipped < offset:
+                            skipped += 1
+                            continue
+                        job = data.get("_job") or {}
                         results.append(
                             {
                                 "processing_id": data.get("processing_id", file_path.stem),
@@ -219,8 +240,14 @@ class ResultStore:
                                 "status": data.get("status", "unknown"),
                                 "stored_at": data.get("_storage_metadata", {}).get("stored_at"),
                                 "overall_confidence": data.get("overall_confidence", 0.0),
+                                "document_name": job.get("document_name"),
+                                "page_count": data.get("page_count", 0),
+                                "processing_time_ms": data.get("total_processing_time_ms", 0),
+                                "requires_human_review": data.get("requires_human_review", False),
                             }
                         )
+                        if len(results) >= limit:
+                            break
 
                     except Exception:
                         # Skip invalid files
@@ -287,6 +314,17 @@ class ResultStore:
 # Module-level singleton
 _result_store: ResultStore | None = None
 _store_lock = threading.Lock()
+
+
+def result_visible_to(result: dict[str, Any], tenant_id: str | None, user_id: str | None) -> bool:
+    """Keep legacy unowned data available only in a local, unauthenticated workspace."""
+    job = result.get("_job")
+    if not job:
+        from src.config import get_settings
+
+        api = get_settings().api
+        return user_id is None and not api.auth_enabled and not api.multi_tenant_enabled
+    return job.get("user_id") == user_id and job.get("tenant_id") == tenant_id
 
 
 def get_result_store(

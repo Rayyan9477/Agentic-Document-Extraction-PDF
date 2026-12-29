@@ -82,6 +82,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, ...props }) =>
     completed: { variant: 'success', label: 'Completed', pulse: false },
     failed: { variant: 'error', label: 'Failed', pulse: false },
     retrying: { variant: 'warning', label: 'Retrying', pulse: true },
+    cancelling: { variant: 'warning', label: 'Cancelling', pulse: true },
     cancelled: { variant: 'default', label: 'Cancelled', pulse: false },
   };
 

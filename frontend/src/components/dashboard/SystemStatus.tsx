@@ -8,18 +8,19 @@ import { Card, CardHeader, CardContent, Skeleton } from '@/components/ui';
 import type { HealthResponse, ComponentHealth } from '@/types/api';
 
 interface SystemStatusProps {
-  health?: HealthResponse;
+  health?: Pick<HealthResponse, 'status' | 'timestamp' | 'components'>;
   loading?: boolean;
+  error?: string;
 }
 
-const SystemStatus: React.FC<SystemStatusProps> = ({ health, loading = false }) => {
+const SystemStatus: React.FC<SystemStatusProps> = ({ health, loading = false, error }) => {
   const getStatusIcon = (status: ComponentHealth['status']) => {
     const icons = {
       healthy: <CheckCircle className="w-4 h-4 text-success-500" />,
       degraded: <AlertTriangle className="w-4 h-4 text-warning-500" />,
       unhealthy: <XCircle className="w-4 h-4 text-error-500" />,
     };
-    return icons[status];
+    return status && status in icons ? icons[status as keyof typeof icons] : null;
   };
 
   const getStatusColor = (status: ComponentHealth['status']) => {
@@ -28,7 +29,7 @@ const SystemStatus: React.FC<SystemStatusProps> = ({ health, loading = false }) 
       degraded: 'bg-warning-50 border-warning-200',
       unhealthy: 'bg-error-50 border-error-200',
     };
-    return colors[status];
+    return status && status in colors ? colors[status as keyof typeof colors] : 'bg-surface-50 border-surface-200';
   };
 
   const getComponentIcon = (name: string) => {
@@ -61,8 +62,18 @@ const SystemStatus: React.FC<SystemStatusProps> = ({ health, loading = false }) 
     );
   }
 
-  const overallStatus = health?.status || 'healthy';
-  const components = health?.components || {};
+  if (!health || error) {
+    return (
+      <Card variant="elevated" padding="md">
+        <CardHeader title="System Status" />
+        <CardContent className="mt-4 text-sm text-surface-600">
+          {error || 'System status is unavailable.'}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const overallStatus = health.status;
 
   return (
     <Card variant="elevated" padding="md">
@@ -82,13 +93,13 @@ const SystemStatus: React.FC<SystemStatusProps> = ({ health, loading = false }) 
             ) : (
               <AlertTriangle className="w-4 h-4" />
             )}
-            {overallStatus === 'healthy' ? 'All Systems Operational' : 'Degraded Performance'}
+            {overallStatus === 'healthy' ? 'Checks Passed' : 'Degraded Performance'}
           </div>
         }
       />
       <CardContent className="mt-4">
         <div className="space-y-3">
-          {Object.entries(components).map(([name, component], index) => (
+          {Object.entries(health.components).filter(([, component]) => component.status).map(([name, component], index) => (
             <motion.div
               key={name}
               initial={{ opacity: 0, y: 10 }}
@@ -112,11 +123,12 @@ const SystemStatus: React.FC<SystemStatusProps> = ({ health, loading = false }) 
                       Latency: {component.latency_ms}ms
                     </p>
                   )}
+                  {component.message && <p className="text-xs text-surface-500">{component.message}</p>}
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 {getStatusIcon(component.status)}
-                <span className="text-sm font-medium capitalize">{component.status}</span>
+                <span className="text-sm font-medium capitalize">{component.status?.replaceAll('_', ' ')}</span>
               </div>
             </motion.div>
           ))}

@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 from openai import APIConnectionError, APITimeoutError
-from tenacity import Future, RetryError
+from tenacity import Future, RetryError, wait_none
 
 from src.client.lm_client import (
     LMClientError,
@@ -235,6 +235,20 @@ class TestLMStudioClientMethods:
 
         assert client.is_healthy() is False
 
+    def test_reasoning_effort_applies_only_to_the_configured_model(self) -> None:
+        request = VisionRequest(image_data="data:image/png;base64,YQ==", prompt="Extract JSON")
+        with LMStudioClient(model="qwen3.5-2b", reasoning_effort="none") as client:
+            with patch.object(client, "_get_client") as get_client:
+                create = get_client.return_value.chat.completions.create
+                client._send_single_request(request, extra_body={"seed": 42})
+                assert create.call_args.kwargs["extra_body"] == {
+                    "reasoning_effort": "none",
+                    "seed": 42,
+                }
+
+                client._send_single_request(request, model="other-model")
+                assert "extra_body" not in create.call_args.kwargs
+
 
 # ---------------------------------------------------------------------------
 # TestExceptionHierarchy
@@ -277,6 +291,16 @@ def _make_retry_error(inner_exc: BaseException) -> RetryError:
 def _fake_httpx_request() -> httpx.Request:
     """openai's APIConnectionError/APITimeoutError require an httpx.Request."""
     return httpx.Request("POST", "http://test/v1/chat/completions")
+
+
+def test_live_retry_callback_allows_retry_after_timeout() -> None:
+    request = VisionRequest(image_data="data:image/png;base64,YQ==", prompt="Extract JSON")
+    timeout = APITimeoutError(request=_fake_httpx_request())
+    with LMStudioClient(max_retries=2) as client:
+        client._retryer.wait = wait_none()
+        with patch.object(client, "_send_single_request", side_effect=[timeout, "completed"]) as send:
+            assert client._send_with_retry(request) == "completed"
+            assert send.call_count == 2
 
 
 @pytest.fixture

@@ -8,6 +8,7 @@ cancellation, and worker management.
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from redis.exceptions import RedisError
 
 from src.api.models import (
     QueueStatsResponse,
@@ -16,10 +17,39 @@ from src.api.models import (
     WorkerStatusResponse,
 )
 from src.config import get_logger
+from src.queue.task_history import TrackedTask, list_document_tasks
 
 
 logger = get_logger(__name__)
 router = APIRouter()
+
+
+def task_history(http_request: Request) -> list[TrackedTask]:
+    try:
+        return list_document_tasks(
+            getattr(http_request.state, "tenant_id", None),
+            getattr(http_request.state, "user_id", None),
+        )
+    except RedisError:
+        logger.warning(
+            "task_history_unavailable",
+            request_id=getattr(http_request.state, "request_id", ""),
+        )
+        return []
+
+
+def _task_response(task: TrackedTask) -> TaskStatusResponse:
+    return TaskStatusResponse(
+        task_id=task.task_id,
+        status=task.status,
+        ready=task.ready,
+        successful=(task.status == "completed") if task.ready else None,
+        document_name=task.document_name,
+        submitted_at=task.submitted_at,
+        progress=task.progress,
+        processing_id=task.processing_id,
+        error=task.error,
+    )
 
 
 @router.get(
@@ -28,85 +58,17 @@ router = APIRouter()
     summary="List active tasks",
     description="Get a list of all active/pending tasks.",
 )
-async def list_active_tasks(
-    http_request: Request,
-) -> list[TaskStatusResponse]:
-    """
-    List all active and pending tasks.
+def list_active_tasks(http_request: Request) -> list[TaskStatusResponse]:
+    return [_task_response(task) for task in task_history(http_request) if not task.ready]
 
-    Args:
-        http_request: HTTP request object.
 
-    Returns:
-        List of active task statuses.
-    """
-    request_id = getattr(http_request.state, "request_id", "")
-
-    logger.info(
-        "list_active_tasks_request",
-        request_id=request_id,
-    )
-
-    # Quick Redis availability check (avoids 5+ second timeout)
-    from src.queue import is_redis_available
-
-    if not is_redis_available():
-        logger.debug(
-            "list_active_tasks_redis_unavailable",
-            request_id=request_id,
-        )
-        return []  # Return empty list immediately if Redis not available
-
-    try:
-        from src.queue.celery_app import celery_app
-
-        # Get active tasks from all workers with timeout
-        inspect = celery_app.control.inspect(timeout=2.0)
-
-        active_tasks = []
-
-        # Get active (currently executing) tasks
-        active = inspect.active() or {}
-        for worker_tasks in active.values():
-            for task in worker_tasks:
-                active_tasks.append(
-                    TaskStatusResponse(
-                        task_id=task.get("id", ""),
-                        status="STARTED",
-                        ready=False,
-                        successful=None,
-                        progress=None,
-                        result=None,
-                        error=None,
-                    )
-                )
-
-        # Get reserved (pending) tasks
-        reserved = inspect.reserved() or {}
-        for worker_tasks in reserved.values():
-            for task in worker_tasks:
-                active_tasks.append(
-                    TaskStatusResponse(
-                        task_id=task.get("id", ""),
-                        status="PENDING",
-                        ready=False,
-                        successful=None,
-                        progress=None,
-                        result=None,
-                        error=None,
-                    )
-                )
-
-        return active_tasks
-
-    except Exception as e:
-        logger.error(
-            "list_active_tasks_error",
-            request_id=request_id,
-            error=str(e),
-        )
-        # Return empty list on error instead of 500
-        return []
+@router.get(
+    "/tasks/history",
+    response_model=list[TaskStatusResponse],
+    summary="List active and recently finished document tasks",
+)
+def list_task_history(http_request: Request) -> list[TaskStatusResponse]:
+    return [_task_response(task) for task in task_history(http_request)]
 
 
 @router.get(
@@ -115,7 +77,7 @@ async def list_active_tasks(
     summary="Get task status",
     description="Get the status of an async processing task.",
 )
-async def get_task_status(
+def get_task_status(
     task_id: str,
     http_request: Request,
 ) -> TaskStatusResponse:
@@ -136,6 +98,15 @@ async def get_task_status(
         request_id=request_id,
         task_id=task_id,
     )
+
+    tracked = next((task for task in task_history(http_request) if task.task_id == task_id), None)
+    if tracked:
+        return _task_response(tracked)
+    from src.config import get_settings
+
+    settings = get_settings()
+    if settings.api.auth_enabled or settings.api.multi_tenant_enabled:
+        raise HTTPException(status_code=404, detail="Task not found.")
 
     try:
         from src.queue.tasks import get_task_status as get_status
@@ -171,7 +142,7 @@ async def get_task_status(
     summary="Cancel task",
     description="Cancel a pending or running task.",
 )
-async def cancel_task(
+def cancel_task(
     task_id: str,
     http_request: Request,
     terminate: bool = False,
@@ -188,6 +159,13 @@ async def cancel_task(
         Cancellation result.
     """
     request_id = getattr(http_request.state, "request_id", "")
+    from src.config import get_settings
+
+    settings = get_settings()
+    if settings.api.auth_enabled or settings.api.multi_tenant_enabled:
+        tasks = task_history(http_request)
+        if not any(task.task_id == task_id for task in tasks):
+            raise HTTPException(status_code=404, detail="Task not found.")
 
     logger.info(
         "task_cancel_request",
@@ -204,9 +182,12 @@ async def cancel_task(
         return TaskCancelResponse(
             task_id=task_id,
             cancelled=result.get("cancelled", False),
+            status=result.get("status"),
             reason=result.get("reason", ""),
         )
 
+    except RedisError as exc:
+        raise HTTPException(status_code=503, detail="The queue is unavailable.") from exc
     except Exception as e:
         logger.error(
             "task_cancel_error",
@@ -216,7 +197,7 @@ async def cancel_task(
         )
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to cancel task: {e!s}",
+            detail="Failed to cancel task.",
         )
 
 

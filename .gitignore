@@ -12,6 +12,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!frontend/src/lib/
 lib64/
 parts/
 sdist/
@@ -36,6 +37,9 @@ ENV/
 env.bak/
 venv.bak/
 .env
+.env.*
+!.env*.example
+!**/.env*.example
 env
 
 # IDE
@@ -60,6 +64,13 @@ logs/
 uploads/
 extracted_data/
 temp_images/
+
+
+# Downloaded synthetic medical benchmark PDFs
+data/pdf/*.pdf
+
+# Locally added demo PDFs
+data/demo/*.pdf
 
 # LangGraph durable checkpoints (may contain in-flight PHI)
 .extraction_checkpoints/

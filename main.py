@@ -111,6 +111,7 @@ class ExtractionConfig:
     retry_delay: int = 5
     vlm_model: str = "qwen/qwen3-vl-8b"
     vlm_endpoint: str = "http://localhost:1234/v1"
+    vlm_reasoning_effort: str | None = None
     enable_multi_record: bool = True
     enable_duplicate_detection: bool = True
     export_excel: bool = True
@@ -255,7 +256,7 @@ def check_backend_dependencies() -> bool:
         "pydantic",
         "openai",
         "openpyxl",
-        "Pillow",
+        "PIL",  # Pillow's import name
     ]
 
     missing = []
@@ -774,6 +775,7 @@ def extract_pdf_cli(
         client = LMStudioClient(
             base_url=config.vlm_endpoint,
             model=config.vlm_model,
+            reasoning_effort=config.vlm_reasoning_effort,
         )
         runner = PipelineRunner(
             client=client,
@@ -960,12 +962,17 @@ def batch_process_cli(
         log_error(f"Directory not found: {directory}")
         return {"status": "error", "message": "Directory not found"}
 
-    pdf_files = list(input_dir.glob("*.pdf"))
+    from src.preprocessing.base_processor import EDI_EXTENSIONS
+
+    pdf_files = [
+        path for path in input_dir.iterdir()
+        if path.is_file() and path.suffix.lower() in EDI_EXTENSIONS | {".pdf"}
+    ]
     if not pdf_files:
-        log_warning("No PDF files found in directory")
+        log_warning("No PDF or X12 files found in directory")
         return {"status": "success", "processed": 0, "failed": 0}
 
-    log(f"Found {len(pdf_files)} PDF files", Color.CYAN)
+    log(f"Found {len(pdf_files)} documents", Color.CYAN)
 
     if output_dir is None:
         out = PROJECT_ROOT / "output" / "batch" / input_dir.name
@@ -1210,8 +1217,8 @@ Examples:
     )
 
     # Batch command
-    batch_parser = subparsers.add_parser("batch", help="Batch process PDFs in directory")
-    batch_parser.add_argument("directory", help="Directory containing PDF files")
+    batch_parser = subparsers.add_parser("batch", help="Batch process PDF and X12 files in a directory")
+    batch_parser.add_argument("directory", help="Directory containing PDF or X12 files")
     batch_parser.add_argument("-o", "--output", help="Output directory")
     batch_parser.add_argument("--parallel", type=int, help="Number of parallel workers")
     batch_parser.add_argument(

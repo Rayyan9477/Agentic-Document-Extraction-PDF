@@ -210,7 +210,7 @@ class ExtractorPass1Agent(BaseAgent):
 
             schema_name = state.get("selected_schema_name")
             if schema_name:
-                schema = SchemaRegistry.get(schema_name)
+                schema = SchemaRegistry().get(schema_name)
                 if schema is not None:
                     return [
                         f.to_dict() if hasattr(f, "to_dict") else dict(f)

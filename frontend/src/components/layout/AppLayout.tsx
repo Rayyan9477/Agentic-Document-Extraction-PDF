@@ -10,20 +10,18 @@ import Footer from './Footer';
 
 interface AppLayoutProps {
   children: React.ReactNode;
-  notifications?: number;
   showFooter?: boolean;
   requireAuth?: boolean;
 }
 
 const AppLayout: React.FC<AppLayoutProps> = ({
   children,
-  notifications = 0,
   showFooter = true,
   requireAuth = true,
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
 
   const layoutContent = (
     <div className="min-h-screen bg-surface-50 flex">
@@ -41,7 +39,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({
         <Header
           onMenuClick={() => setSidebarOpen(true)}
           user={user ? { name: user.username, email: user.email } : undefined}
-          notifications={notifications}
+          onSignOut={logout}
         />
 
         {/* Page Content */}

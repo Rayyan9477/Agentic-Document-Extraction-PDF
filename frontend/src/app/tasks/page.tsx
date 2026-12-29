@@ -1,13 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import {
   RefreshCw,
   X,
-  RotateCcw,
   Clock,
   CheckCircle,
   AlertCircle,
@@ -16,13 +16,13 @@ import {
   Database,
 } from 'lucide-react';
 import { AppLayout } from '@/components/layout';
+import { TaskProgress } from '@/components/documents/TaskProgress';
 import {
   Card,
   CardHeader,
   CardContent,
   Button,
   StatusBadge,
-  Progress,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -31,7 +31,67 @@ import {
   Skeleton,
 } from '@/components/ui';
 import { tasksApi, queueApi } from '@/lib/api';
+import { useTaskHistory } from '@/hooks/useDashboard';
 import type { TaskStatusResponse } from '@/types/api';
+
+interface TaskRowProps {
+  task: TaskStatusResponse;
+  index: number;
+  onCancel: (taskId: string) => void;
+}
+
+const TaskRow: React.FC<TaskRowProps> = ({ task, index, onCancel }) => (
+  <motion.div
+    initial={{ opacity: 0, y: 10 }}
+    animate={{ opacity: 1, y: 0 }}
+    transition={{ delay: index * 0.03 }}
+    className="p-4 border border-surface-200 rounded-xl hover:border-primary-200 transition-colors"
+  >
+    <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start gap-3 min-w-0">
+        <div className="w-10 h-10 rounded-xl bg-primary-100 flex items-center justify-center flex-shrink-0">
+          {task.status === 'processing' ? (
+            <Loader2 className="w-5 h-5 text-primary-600 animate-spin" />
+          ) : task.status === 'completed' ? (
+            <CheckCircle className="w-5 h-5 text-success-600" />
+          ) : task.status === 'failed' ? (
+            <AlertCircle className="w-5 h-5 text-error-600" />
+          ) : (
+            <Clock className="w-5 h-5 text-surface-400" />
+          )}
+        </div>
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-surface-900">
+            {task.document_name || `Task #${task.task_id.slice(0, 12)}…`}
+          </p>
+          {task.error && (
+            <p className="text-xs text-error-600 mt-1">{task.error}</p>
+          )}
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <StatusBadge status={task.status} size="sm" />
+        {task.status === 'completed' && task.processing_id && (
+          <Link className="text-sm font-medium text-primary-700 hover:underline" href={`/documents/${task.processing_id}`}>
+            View result
+          </Link>
+        )}
+        {['pending', 'retrying', 'started', 'processing', 'validating'].includes(task.status) && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={task.document_name ? `Cancel ${task.document_name}` : 'Cancel task'}
+            onClick={() => onCancel(task.task_id)}
+          >
+            <X className="w-4 h-4" />
+          </Button>
+        )}
+      </div>
+    </div>
+
+    <TaskProgress task={task} />
+  </motion.div>
+);
 
 export default function TasksPage() {
   const queryClient = useQueryClient();
@@ -39,11 +99,7 @@ export default function TasksPage() {
   const [showCancelModal, setShowCancelModal] = useState(false);
 
   // Fetch tasks
-  const { data: tasksData, isLoading: tasksLoading } = useQuery({
-    queryKey: ['tasks'],
-    queryFn: () => tasksApi.list(),
-    refetchInterval: 5000,
-  });
+  const { data: tasksData, isLoading: tasksLoading } = useTaskHistory();
 
   // Fetch queue stats
   const { data: queueStats, isLoading: queueLoading } = useQuery({
@@ -62,119 +118,30 @@ export default function TasksPage() {
   // Cancel task mutation
   const cancelMutation = useMutation({
     mutationFn: (taskId: string) => tasksApi.cancel(taskId),
-    onSuccess: () => {
-      toast.success('Task cancelled');
+    onSuccess: (status) => {
+      toast.success(status === 'cancelled' ? 'Task cancelled' : 'Cancellation requested');
       queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       setShowCancelModal(false);
       setSelectedTask(null);
     },
-    onError: () => {
-      toast.error('Failed to cancel task');
-    },
-  });
-
-  // Retry task mutation
-  const retryMutation = useMutation({
-    mutationFn: (taskId: string) => tasksApi.retry(taskId),
-    onSuccess: () => {
-      toast.success('Task queued for retry');
-      queryClient.invalidateQueries({ queryKey: ['tasks'] });
-    },
-    onError: () => {
-      toast.error('Failed to retry task');
+    onError: (error) => {
+      toast.error(error.message);
     },
   });
 
   const tasks: TaskStatusResponse[] = tasksData || [];
   const activeTasks = tasks.filter((t: TaskStatusResponse) =>
-    ['started', 'processing', 'validating', 'exporting'].includes(t.status)
+    ['started', 'processing', 'validating', 'exporting', 'cancelling'].includes(t.status)
   );
-  const pendingTasks = tasks.filter((t: TaskStatusResponse) => t.status === 'pending');
+  const pendingTasks = tasks.filter((t) => ['pending', 'retrying'].includes(t.status));
   const completedTasks = tasks.filter((t: TaskStatusResponse) => t.status === 'completed');
   const failedTasks = tasks.filter((t: TaskStatusResponse) => ['failed', 'cancelled'].includes(t.status));
 
-  const TaskRow: React.FC<{ task: TaskStatusResponse; index: number }> = ({
-    task,
-    index,
-  }) => (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: index * 0.03 }}
-      className="p-4 border border-surface-200 rounded-xl hover:border-primary-200 transition-colors"
-    >
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-primary-100 flex items-center justify-center flex-shrink-0">
-            {task.status === 'processing' ? (
-              <Loader2 className="w-5 h-5 text-primary-600 animate-spin" />
-            ) : task.status === 'completed' ? (
-              <CheckCircle className="w-5 h-5 text-success-600" />
-            ) : task.status === 'failed' ? (
-              <AlertCircle className="w-5 h-5 text-error-600" />
-            ) : (
-              <Clock className="w-5 h-5 text-surface-400" />
-            )}
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-surface-900">
-              Task #{task.task_id.slice(0, 12)}...
-            </p>
-            <p className="text-xs text-surface-500">
-              {task.progress?.stage || task.status}
-            </p>
-            {task.error && (
-              <p className="text-xs text-error-600 mt-1">{task.error}</p>
-            )}
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <StatusBadge status={task.status} size="sm" />
-          {task.status === 'failed' && (
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => retryMutation.mutate(task.task_id)}
-              loading={retryMutation.isPending}
-            >
-              <RotateCcw className="w-4 h-4" />
-            </Button>
-          )}
-          {['pending', 'processing'].includes(task.status) && (
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => {
-                setSelectedTask(task.task_id);
-                setShowCancelModal(true);
-              }}
-            >
-              <X className="w-4 h-4" />
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {task.progress && (
-        <div className="mt-3">
-          <Progress
-            value={task.progress.current}
-            max={task.progress.total}
-            size="sm"
-            color={task.status === 'failed' ? 'error' : 'primary'}
-          />
-          <div className="flex items-center justify-between mt-1">
-            <span className="text-xs text-surface-500">
-              {task.progress.current} of {task.progress.total}
-            </span>
-            <span className="text-xs text-surface-500">
-              {task.progress.stage}
-            </span>
-          </div>
-        </div>
-      )}
-    </motion.div>
-  );
+  function openCancelModal(taskId: string) {
+    setSelectedTask(taskId);
+    setShowCancelModal(true);
+  }
 
   return (
     <AppLayout>
@@ -253,7 +220,7 @@ export default function TasksPage() {
                 <p className="text-2xl font-bold text-surface-900">
                   {failedTasks.length}
                 </p>
-                <p className="text-sm text-surface-500">Failed</p>
+                <p className="text-sm text-surface-500">Failed or Cancelled</p>
               </div>
             </div>
           </Card>
@@ -277,7 +244,7 @@ export default function TasksPage() {
                       Completed ({completedTasks.length})
                     </TabsTrigger>
                     <TabsTrigger value="failed">
-                      Failed ({failedTasks.length})
+                      Failed or Cancelled ({failedTasks.length})
                     </TabsTrigger>
                   </TabsList>
                 </div>
@@ -297,7 +264,7 @@ export default function TasksPage() {
                     ) : (
                       <div className="space-y-3">
                         {activeTasks.map((task: TaskStatusResponse, index: number) => (
-                          <TaskRow key={task.task_id} task={task} index={index} />
+                          <TaskRow key={task.task_id} task={task} index={index} onCancel={openCancelModal} />
                         ))}
                       </div>
                     )}
@@ -311,7 +278,7 @@ export default function TasksPage() {
                     ) : (
                       <div className="space-y-3">
                         {pendingTasks.map((task: TaskStatusResponse, index: number) => (
-                          <TaskRow key={task.task_id} task={task} index={index} />
+                          <TaskRow key={task.task_id} task={task} index={index} onCancel={openCancelModal} />
                         ))}
                       </div>
                     )}
@@ -325,7 +292,7 @@ export default function TasksPage() {
                     ) : (
                       <div className="space-y-3">
                         {completedTasks.map((task: TaskStatusResponse, index: number) => (
-                          <TaskRow key={task.task_id} task={task} index={index} />
+                          <TaskRow key={task.task_id} task={task} index={index} onCancel={openCancelModal} />
                         ))}
                       </div>
                     )}
@@ -334,12 +301,12 @@ export default function TasksPage() {
                   <TabsContent value="failed">
                     {failedTasks.length === 0 ? (
                       <div className="text-center py-8 text-surface-500">
-                        No failed tasks
+                        No failed or cancelled tasks
                       </div>
                     ) : (
                       <div className="space-y-3">
                         {failedTasks.map((task: TaskStatusResponse, index: number) => (
-                          <TaskRow key={task.task_id} task={task} index={index} />
+                          <TaskRow key={task.task_id} task={task} index={index} onCancel={openCancelModal} />
                         ))}
                       </div>
                     )}
@@ -386,9 +353,9 @@ export default function TasksPage() {
                         </div>
                         <div>
                           <p className="text-lg font-bold text-surface-600">
-                            {queue.reserved}
+                            {queue.completed}
                           </p>
-                          <p className="text-xs text-surface-500">Reserved</p>
+                          <p className="text-xs text-surface-500">Completed</p>
                         </div>
                       </div>
                     </div>

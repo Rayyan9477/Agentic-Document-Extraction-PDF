@@ -1,0 +1,16 @@
+{
+  "outcome": "passed",
+  "claims": [
+    {
+      "reference": "SYNTHETIC-001",
+      "outcome": "passed",
+      "charges": "200",
+      "paid": "120",
+      "allowed_amount": null,
+      "patient_share": "30",
+      "sources": {"charges": "CLP03@5", "paid": "CLP04@5", "patient_share": "CLP05@5"},
+      "issues": []
+    }
+  ],
+  "issues": []
+}

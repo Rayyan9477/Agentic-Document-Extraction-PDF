@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import {
   Activity,
@@ -16,17 +15,13 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { AppLayout } from '@/components/layout';
-import { Card, CardHeader, CardContent, Button, Skeleton } from '@/components/ui';
-import { healthApi } from '@/lib/api';
+import { Card, Button, Skeleton } from '@/components/ui';
+import { useHealthStatus } from '@/hooks/useDashboard';
 import type { ComponentHealth } from '@/types/api';
 import { cn, formatDateTime } from '@/lib/utils';
 
 export default function HealthPage() {
-  const { data: health, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['health', 'detailed'],
-    queryFn: () => healthApi.detailed(),
-    refetchInterval: 30000, // Refresh every 30 seconds
-  });
+  const { data: health, error, isLoading, refetch, isFetching } = useHealthStatus(30000);
 
   const getStatusIcon = (status: ComponentHealth['status']) => {
     const icons = {
@@ -34,7 +29,7 @@ export default function HealthPage() {
       degraded: <AlertTriangle className="w-5 h-5 text-warning-500" />,
       unhealthy: <XCircle className="w-5 h-5 text-error-500" />,
     };
-    return icons[status];
+    return status && status in icons ? icons[status as keyof typeof icons] : null;
   };
 
   const getStatusBg = (status: ComponentHealth['status']) => {
@@ -43,7 +38,7 @@ export default function HealthPage() {
       degraded: 'bg-warning-50 border-warning-200',
       unhealthy: 'bg-error-50 border-error-200',
     };
-    return colors[status];
+    return status && status in colors ? colors[status as keyof typeof colors] : 'bg-surface-50 border-surface-200';
   };
 
   const getComponentIcon = (name: string) => {
@@ -70,7 +65,7 @@ export default function HealthPage() {
           <div>
             <h1 className="text-2xl font-bold text-surface-900">System Health</h1>
             <p className="text-surface-500 mt-1">
-              Monitor the status of all system components
+              Check service availability
             </p>
           </div>
           <Button
@@ -115,13 +110,13 @@ export default function HealthPage() {
               <div>
                 <h2 className="text-2xl font-bold text-surface-900">
                   {health?.status === 'healthy'
-                    ? 'All Systems Operational'
-                    : 'System Degraded'}
+                    ? 'Service Checks Passed'
+                    : health ? 'System Degraded' : isLoading ? 'Checking System Status' : 'System Status Unavailable'}
                 </h2>
                 <p className="text-surface-600 mt-1">
                   {health?.timestamp
                     ? `Last checked: ${formatDateTime(health.timestamp)}`
-                    : 'Checking system status...'}
+                    : error?.message}
                 </p>
                 {health?.version && (
                   <p className="text-sm text-surface-500 mt-1">
@@ -191,7 +186,7 @@ export default function HealthPage() {
                               : 'text-error-600'
                           )}
                         >
-                          {component.status}
+                          {component.status?.replace(/_/g, ' ')}
                         </span>
                       </div>
                     </div>
@@ -214,6 +209,9 @@ export default function HealthPage() {
                         <p className="text-sm text-error-700">{component.error}</p>
                       </div>
                     )}
+                    {component.message && (
+                      <p className="col-span-2 text-sm text-surface-600">{component.message}</p>
+                    )}
                   </div>
                 </Card>
               </motion.div>
@@ -225,38 +223,6 @@ export default function HealthPage() {
           )}
         </div>
 
-        {/* System Info */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.4 }}
-        >
-          <Card variant="default" padding="md">
-            <CardHeader title="System Information" />
-            <CardContent className="mt-4">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-                <div>
-                  <p className="text-surface-500">Version</p>
-                  <p className="font-medium text-surface-900">
-                    {health?.version || 'N/A'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-surface-500">Environment</p>
-                  <p className="font-medium text-surface-900">Production</p>
-                </div>
-                <div>
-                  <p className="text-surface-500">Uptime</p>
-                  <p className="font-medium text-surface-900">99.9%</p>
-                </div>
-                <div>
-                  <p className="text-surface-500">Last Deployment</p>
-                  <p className="font-medium text-surface-900">2 days ago</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
       </div>
     </AppLayout>
   );

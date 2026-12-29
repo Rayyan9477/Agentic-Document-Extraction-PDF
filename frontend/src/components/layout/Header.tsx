@@ -3,18 +3,15 @@
 import React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   FileText,
-  Bell,
   User,
-  Search,
   Menu,
   Settings,
   LogOut,
   ChevronDown,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
 import { Button, Dropdown } from '@/components/ui';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { BRANDING } from '@/lib/branding';
@@ -26,11 +23,12 @@ interface HeaderProps {
     email: string;
     avatar?: string;
   };
-  notifications?: number;
+  onSignOut: () => Promise<void>;
 }
 
-const Header: React.FC<HeaderProps> = ({ onMenuClick, user, notifications = 0 }) => {
+const Header: React.FC<HeaderProps> = ({ onMenuClick, user, onSignOut }) => {
   const pathname = usePathname();
+  const router = useRouter();
 
   const getPageTitle = () => {
     const titles: Record<string, string> = {
@@ -38,6 +36,7 @@ const Header: React.FC<HeaderProps> = ({ onMenuClick, user, notifications = 0 })
       '/dashboard': 'Dashboard',
       '/documents': 'Documents',
       '/documents/upload': 'Upload Document',
+      '/era-eob': 'ERA to EOB',
       '/tasks': 'Task Queue',
       '/settings': 'Settings',
     };
@@ -79,70 +78,16 @@ const Header: React.FC<HeaderProps> = ({ onMenuClick, user, notifications = 0 })
           </div>
         </div>
 
-        {/* Center Section - Search */}
-        <div className="hidden md:flex flex-1 max-w-md mx-8">
-          <div className="relative w-full">
-            <Search
-              className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              placeholder="Search documents..."
-              aria-label="Search documents"
-              className={cn(
-                'w-full pl-10 pr-4 py-2 rounded-xl border border-default',
-                'bg-canvas text-text-primary placeholder:text-text-muted',
-                'focus:outline-none focus:ring-2 focus:ring-accent-brand focus:border-transparent',
-                'transition-all duration-base'
-              )}
-            />
-          </div>
-        </div>
-
-        {/* Right Section */}
         <div className="flex items-center gap-1">
-          {/* Search (Mobile) */}
-          <Button variant="ghost" size="icon" aria-label="Search" className="md:hidden">
-            <Search className="h-5 w-5" aria-hidden="true" />
-          </Button>
-
-          {/* V3 Phase 8 — Theme toggle (3-state: light/dark/system) */}
           <ThemeToggle />
-
-          {/* Notifications */}
-          <div className="relative">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={
-                notifications > 0
-                  ? `${notifications} unread notifications`
-                  : 'Notifications'
-              }
-            >
-              <Bell className="h-5 w-5" aria-hidden="true" />
-              {notifications > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1 right-1 w-4 h-4 bg-accent-danger text-white text-small rounded-full flex items-center justify-center"
-                >
-                  {notifications > 9 ? '9+' : notifications}
-                </span>
-              )}
-            </Button>
-          </div>
 
           {/* User Menu */}
           {user ? (
             <Dropdown
               align="right"
+              triggerLabel={`Account menu for ${user.name}`}
               trigger={
-                <Button
-                  variant="ghost"
-                  className="flex items-center gap-2 px-2"
-                  aria-label={`Account menu for ${user.name}`}
-                >
+                <span className="flex items-center gap-2 rounded-xl px-2 py-1.5 hover:bg-surface-100">
                   <div className="w-8 h-8 rounded-full bg-accent-brand-soft flex items-center justify-center">
                     {user.avatar ? (
                       <Image
@@ -160,7 +105,7 @@ const Header: React.FC<HeaderProps> = ({ onMenuClick, user, notifications = 0 })
                     {user.name}
                   </span>
                   <ChevronDown className="hidden sm:block w-4 h-4 text-text-muted" aria-hidden="true" />
-                </Button>
+                </span>
               }
               items={[
                 {
@@ -171,12 +116,15 @@ const Header: React.FC<HeaderProps> = ({ onMenuClick, user, notifications = 0 })
                 {
                   label: 'Settings',
                   icon: <Settings className="w-4 h-4" />,
-                  onClick: () => {},
+                  onClick: () => router.push('/settings'),
                 },
                 {
                   label: 'Sign out',
                   icon: <LogOut className="w-4 h-4" />,
-                  onClick: () => {},
+                  onClick: async () => {
+                    await onSignOut();
+                    router.replace('/login');
+                  },
                   danger: true,
                 },
               ]}

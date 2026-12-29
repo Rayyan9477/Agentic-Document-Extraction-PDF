@@ -78,6 +78,10 @@ export default function RootLayout({
                   },
                 },
                 error: {
+                  style: {
+                    color: 'rgb(var(--text-primary-rgb))',
+                    backgroundColor: 'rgb(var(--bg-surface-raised-rgb))',
+                  },
                   iconTheme: {
                     primary: 'rgb(var(--accent-danger-rgb))',
                     secondary: 'rgb(var(--bg-surface-raised-rgb))',

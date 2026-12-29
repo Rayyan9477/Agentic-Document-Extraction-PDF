@@ -7,10 +7,12 @@ with comprehensive validation and documentation.
 
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from src.preprocessing.base_processor import SUPPORTED_EXTENSIONS
 
 class ExtractionModeEnum(str, Enum):
     """Extraction mode options."""
@@ -49,6 +51,7 @@ class TaskStatusEnum(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     RETRYING = "retrying"
+    CANCELLING = "cancelling"
     CANCELLED = "cancelled"
 
 
@@ -152,9 +155,9 @@ class ProcessRequest(BaseModel):
     @field_validator("pdf_path")
     @classmethod
     def validate_pdf_path(cls, v: str) -> str:
-        """Validate PDF path format."""
-        if not v.lower().endswith(".pdf"):
-            raise ValueError("File must have .pdf extension")
+        """Validate the source document extension."""
+        if Path(v).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise ValueError("File must have a supported document extension")
         return v
 
 
@@ -262,6 +265,10 @@ class ProcessResponse(BaseModel):
         description="Reason for human review",
     )
     output_path: str | None = Field(None, description="Path to output file(s)")
+    document_name: str | None = None
+    records: list[dict[str, Any]] = Field(default_factory=list)
+    can_reprocess: bool = False
+    phi_protected: bool = False
     errors: list[str] = Field(default_factory=list, description="Processing errors")
     warnings: list[str] = Field(default_factory=list, description="Processing warnings")
 
@@ -323,10 +330,10 @@ class BatchProcessRequest(BaseModel):
     @field_validator("pdf_paths")
     @classmethod
     def validate_pdf_paths(cls, v: list[str]) -> list[str]:
-        """Validate all PDF paths."""
+        """Validate all source document extensions."""
         for path in v:
-            if not path.lower().endswith(".pdf"):
-                raise ValueError(f"All files must have .pdf extension: {path}")
+            if Path(path).suffix.lower() not in SUPPORTED_EXTENSIONS:
+                raise ValueError(f"All files must have supported document extensions: {path}")
         return v
 
 
@@ -390,6 +397,9 @@ class TaskStatusResponse(BaseModel):
     status: str = Field(..., description="Current status")
     ready: bool = Field(False, description="Whether task is complete")
     successful: bool | None = Field(None, description="Whether task succeeded")
+    document_name: str | None = None
+    submitted_at: str | None = None
+    processing_id: str | None = None
     progress: dict[str, Any] | None = Field(
         None,
         description="Progress information",
@@ -406,6 +416,7 @@ class TaskCancelResponse(BaseModel):
 
     task_id: str = Field(..., description="Task ID")
     cancelled: bool = Field(..., description="Whether cancellation succeeded")
+    status: str | None = None
     reason: str = Field("", description="Cancellation reason or status")
 
 
@@ -627,6 +638,7 @@ class MultiRecordDuplicate(BaseModel):
 class MultiRecordResponse(BaseModel):
     """Response model for multi-record extraction."""
 
+    processing_id: str | None = None
     pdf_path: str = Field("", description="Source PDF path")
     document_type: str = Field("", description="Detected document type")
     entity_type: str = Field("", description="Entity type (e.g. patient)")

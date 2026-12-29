@@ -52,7 +52,7 @@ const FileUploader: React.FC<FileUploaderProps> = ({
             return `${f.file.name} is too large (max ${formatFileSize(maxSize)})`;
           }
           if (f.errors[0]?.code === 'file-invalid-type') {
-            return `${f.file.name} is not a PDF file`;
+            return `${f.file.name} is not a supported PDF or X12 file`;
           }
           return `${f.file.name}: ${f.errors[0]?.message}`;
         });
@@ -74,6 +74,7 @@ const FileUploader: React.FC<FileUploaderProps> = ({
     onDrop,
     accept: {
       'application/pdf': ['.pdf'],
+      'application/edi-x12': ['.845', '.edi', '.x12', '.835', '.837'],
     },
     maxSize,
     maxFiles: maxFiles - files.length,
@@ -87,7 +88,7 @@ const FileUploader: React.FC<FileUploaderProps> = ({
       case 'success':
         return <CheckCircle className="w-5 h-5 text-success-500" />;
       case 'error':
-        return <AlertCircle className="w-5 h-5 text-error-500" />;
+        return <AlertCircle className="w-5 h-5 text-error-dark dark:text-accent-danger" />;
       default:
         return <FileText className="w-5 h-5 text-surface-400" />;
     }
@@ -125,14 +126,14 @@ const FileUploader: React.FC<FileUploaderProps> = ({
         </div>
         <p className="text-lg font-medium text-surface-700 mb-1">
           {isDragActive
-            ? 'Drop your PDFs here'
-            : 'Drag & drop PDF files here'}
+            ? 'Drop your files here'
+            : 'Drag & drop PDF or X12 files here'}
         </p>
         <p className="text-sm text-surface-500 mb-4">
           or click to browse from your computer
         </p>
         <div className="flex items-center gap-4 text-xs text-surface-400">
-          <span>PDF files only</span>
+          <span>PDF and X12 (.845, .edi, .x12, .835, .837)</span>
           <span>•</span>
           <span>Max {formatFileSize(maxSize)} per file</span>
           <span>•</span>
@@ -147,7 +148,8 @@ const FileUploader: React.FC<FileUploaderProps> = ({
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="flex items-center gap-2 p-3 bg-error-50 border border-error-200 rounded-xl text-sm text-error-700"
+            role="alert"
+            className="flex items-center gap-2 p-3 rounded-xl bg-error-light text-sm text-error-dark dark:bg-surface-raised dark:text-accent-danger"
           >
             <AlertCircle className="w-4 h-4 flex-shrink-0" />
             {dragError}
@@ -171,28 +173,30 @@ const FileUploader: React.FC<FileUploaderProps> = ({
                   initial={{ opacity: 0, x: -20 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: 20 }}
-                  className="flex items-center gap-3 p-3 bg-white border border-surface-200 rounded-xl"
+                  className="flex items-center gap-3 p-3 bg-surface border border-border-default rounded-xl"
                 >
                   <div className="w-10 h-10 rounded-lg bg-surface-100 flex items-center justify-center flex-shrink-0">
                     {getFileStatusIcon(file.status)}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-surface-900 truncate">
+                    <p className="text-sm font-medium text-text-primary truncate">
                       {file.file.name}
                     </p>
                     <div className="flex items-center gap-2 mt-1">
-                      <span className="text-xs text-surface-500">
+                      <span className="text-xs text-text-muted">
                         {formatFileSize(file.file.size)}
                       </span>
-                      {file.error && (
-                        <span className="text-xs text-error-600">{file.error}</span>
-                      )}
                       {file.taskId && (
                         <span className="text-xs text-success-600">
                           Task: {file.taskId.slice(0, 8)}...
                         </span>
                       )}
                     </div>
+                    {file.error && (
+                      <p role="alert" className="mt-2 break-words rounded-md bg-error-light px-2 py-1 text-xs text-error-dark dark:bg-surface-raised dark:text-accent-danger">
+                        {file.error}
+                      </p>
+                    )}
                     {file.status === 'uploading' && (
                       <Progress
                         value={file.progress}

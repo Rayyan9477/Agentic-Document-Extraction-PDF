@@ -8,11 +8,12 @@ export const dynamic = 'force-dynamic';
 import React, { useState, useCallback, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { motion } from 'framer-motion';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { Upload, ArrowRight, FileText, CheckCircle } from 'lucide-react';
 import { AppLayout } from '@/components/layout';
 import { FileUploader, UploadOptions } from '@/components/documents';
+import { ActiveTasks } from '@/components/dashboard';
 import type { UploadFile } from '@/components/documents';
 import { Card, CardHeader, CardContent, Button, StepProgress } from '@/components/ui';
 import { documentsApi, schemaApi } from '@/lib/api';
@@ -20,12 +21,13 @@ import { generateId } from '@/lib/utils';
 import type { ExportFormat, ExtractionMode, ProcessingPriority } from '@/types/api';
 import type { Modality } from '@/components/documents/UploadOptions';
 import { modeToProfileOverride, type ModeKey } from '@/lib/branding';
+import { useActiveTasks } from '@/hooks/useDashboard';
 
 const UPLOAD_STEPS = [
-  { label: 'Select Files', description: 'Choose PDF documents' },
+  { label: 'Select Files', description: 'Choose PDF or X12 files' },
   { label: 'Configure', description: 'Set processing options' },
   { label: 'Process', description: 'Upload and process' },
-  { label: 'Complete', description: 'View results' },
+  { label: 'Queued', description: 'Track processing' },
 ];
 
 export default function DocumentUploadPage() {
@@ -39,6 +41,8 @@ export default function DocumentUploadPage() {
 function DocumentUploadPageBody() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
+  const activeTasks = useActiveTasks();
   const [currentStep, setCurrentStep] = useState(0);
   const [files, setFiles] = useState<UploadFile[]>([]);
   const [options, setOptions] = useState({
@@ -47,11 +51,9 @@ function DocumentUploadPageBody() {
     priority: 'normal' as ProcessingPriority,
     extractionMode: 'multi' as ExtractionMode,
     maskPhi: false,
-    outputDir: './output',
     // WS-3: empty list = auto-detect on the backend.
     modalityOverride: [] as Modality[],
     // WS-6: null = use server default; true = force redaction; false = bypass.
-    phiMode: null as boolean | null,
     // Phase K — top-level mode chip; resolves to profile_override on the
     // backend. ``auto`` preserves the analyzer's auto-detection.
     mode: 'auto' as ModeKey,
@@ -78,6 +80,7 @@ function DocumentUploadPageBody() {
 
   // Upload mutation
   const uploadMutation = useMutation({
+    retry: false,
     mutationFn: async (file: UploadFile) => {
       return documentsApi.upload(file.file, {
         schema_name: options.schemaName || undefined,
@@ -85,20 +88,20 @@ function DocumentUploadPageBody() {
         priority: options.priority,
         mask_phi: options.maskPhi,
         extraction_mode: options.extractionMode,
-        // WS-3 + WS-6: only send when caller has chosen something
-        // explicit. ``modality_override`` empty array = auto-detect;
-        // ``phi_mode`` null = server default.
+        // An empty modality selection leaves detection to the server.
         modality_override:
           options.modalityOverride.length > 0
             ? options.modalityOverride
             : undefined,
-        phi_mode: options.phiMode === null ? undefined : options.phiMode,
         // Phase K — only send profile_override when the user picked a
         // non-auto mode. ``auto`` leaves the analyzer free to detect.
         profile_override: modeToProfileOverride(options.mode) ?? undefined,
       });
     },
     onSuccess: (response, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
       setFiles((prev) =>
         prev.map((f) =>
           f.id === variables.id
@@ -106,7 +109,7 @@ function DocumentUploadPageBody() {
             : f
         )
       );
-      toast.success(`${variables.file.name} uploaded successfully`);
+      toast.success(`${variables.file.name} queued for processing`);
     },
     onError: (error: Error, variables) => {
       setFiles((prev) =>
@@ -116,7 +119,7 @@ function DocumentUploadPageBody() {
             : f
         )
       );
-      toast.error(`Failed to upload ${variables.file.name}`);
+      toast.error(error.message);
     },
   });
 
@@ -138,14 +141,14 @@ function DocumentUploadPageBody() {
     setCurrentStep(2);
 
     // Track uploaded count for step progression
-    const pendingFiles = files.filter((f) => f.status === 'pending');
+    const pendingFiles = files.filter((f) => f.status === 'pending' || f.status === 'error');
     let successCount = files.filter((f) => f.status === 'success').length;
     const totalFiles = files.length;
 
     for (const file of pendingFiles) {
       setFiles((prev) =>
         prev.map((f) =>
-          f.id === file.id ? { ...f, status: 'uploading', progress: 30 } : f
+          f.id === file.id ? { ...f, status: 'uploading', progress: 30, error: undefined } : f
         )
       );
 
@@ -158,17 +161,13 @@ function DocumentUploadPageBody() {
       }
     }
 
-    // Move to completion step only when ALL files have succeeded
-    // NOTE: This check uses tracked counts since React state is async
-    if (successCount === totalFiles && totalFiles > 0) {
-      setCurrentStep(3);
-    }
+    setCurrentStep(successCount === totalFiles && totalFiles > 0 ? 3 : 1);
   };
 
   const canProceedToStep2 = files.length > 0 && files.some((f) => f.status === 'pending');
-  const canStartUpload = currentStep >= 1 && files.some((f) => f.status === 'pending');
+  const canStartUpload = files.some((f) => f.status === 'pending' || f.status === 'error');
   const isUploading = files.some((f) => f.status === 'uploading');
-  const allComplete = files.length > 0 && files.every((f) => f.status === 'success');
+  const allQueued = files.length > 0 && files.every((f) => f.status === 'success');
 
   return (
     <AppLayout>
@@ -180,7 +179,7 @@ function DocumentUploadPageBody() {
         >
           <h1 className="text-2xl font-bold text-surface-900">Upload Documents</h1>
           <p className="text-surface-500 mt-1">
-            Upload PDF documents for AI-powered field extraction
+            Upload PDF or X12 documents for field extraction
           </p>
         </motion.div>
 
@@ -201,7 +200,7 @@ function DocumentUploadPageBody() {
               <Card variant="elevated" padding="md">
                 <CardHeader
                   title="Select Documents"
-                  description="Upload PDF files for processing"
+                  description="Upload PDF or X12 files for processing"
                   action={
                     files.length > 0 && (
                       <span className="text-sm text-surface-500">
@@ -216,7 +215,7 @@ function DocumentUploadPageBody() {
                     onFileRemove={handleFileRemove}
                     files={files}
                     maxFiles={10}
-                    disabled={isUploading || allComplete}
+                    disabled={isUploading || allQueued}
                   />
                 </CardContent>
               </Card>
@@ -278,17 +277,17 @@ function DocumentUploadPageBody() {
               </Button>
             )}
 
-            {currentStep === 2 && !allComplete && (
+            {currentStep === 2 && (
               <Button variant="primary" disabled loading>
-                Processing...
+                Queuing documents...
               </Button>
             )}
 
-            {(currentStep === 3 || allComplete) && (
+            {(currentStep === 3 || allQueued) && (
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-2 text-success-600">
                   <CheckCircle className="w-5 h-5" />
-                  <span className="text-sm font-medium">All files processed!</span>
+                  <span className="text-sm font-medium">All files queued for processing</span>
                 </div>
                 <Button
                   variant="primary"
@@ -301,6 +300,10 @@ function DocumentUploadPageBody() {
             )}
           </div>
         </motion.div>
+
+        {!!activeTasks.data?.length && (
+          <ActiveTasks tasks={activeTasks.data} title="Uploads in Progress" />
+        )}
 
         {/* Info Box */}
         <motion.div
@@ -319,7 +322,6 @@ function DocumentUploadPageBody() {
                 <li>• Documents are processed asynchronously in the background</li>
                 <li>• You can track progress in the Task Queue</li>
                 <li>• Results will be available once processing completes</li>
-                <li>• HIPAA-compliant processing with optional PHI masking</li>
               </ul>
             </div>
           </div>

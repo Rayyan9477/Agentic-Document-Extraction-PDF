@@ -15,6 +15,7 @@ interface DropdownItem {
 
 interface DropdownProps {
   trigger: React.ReactNode;
+  triggerLabel?: string;
   items: DropdownItem[];
   align?: 'left' | 'right';
   className?: string;
@@ -22,6 +23,7 @@ interface DropdownProps {
 
 const Dropdown: React.FC<DropdownProps> = ({
   trigger,
+  triggerLabel,
   items,
   align = 'left',
   className,
@@ -132,6 +134,7 @@ const Dropdown: React.FC<DropdownProps> = ({
       <button
         ref={triggerRef}
         type="button"
+        aria-label={triggerLabel}
         aria-haspopup="menu"
         // Linter prefers explicit "true"/"false" literals for ARIA booleans
         // because some screen readers historically had quirks with React's

@@ -10,9 +10,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 
+from src.api.routes.tasks import task_history
 from src.config import get_logger
+from src.queue.task_history import PENDING_STATUSES, TrackedTask
 
 
 logger = get_logger(__name__)
@@ -64,27 +66,39 @@ def _get_system_metrics() -> dict[str, Any]:
         }
 
 
-def _get_processing_metrics() -> dict[str, Any]:
-    """Get document processing metrics."""
-    # These would normally come from a database or metrics store
+def _get_processing_metrics(
+    tasks: list[TrackedTask], now: datetime, *, queue_available: bool
+) -> dict[str, Any]:
+    """Summarize terminal tasks since midnight UTC using tracked outcomes."""
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    completed = [task for task in tasks if task.status == "completed" and task.activity_at >= midnight]
+    failed = sum(task.status == "failed" and task.activity_at >= midnight for task in tasks)
+    processed = len(completed) + failed
     return {
-        "documents_processed_today": 0,
-        "documents_processed_week": 0,
-        "documents_processed_month": 0,
-        "average_processing_time_ms": 0,
-        "success_rate": 1.0,
-        "error_rate": 0.0,
+        "completed_tasks_today": len(completed) if queue_available else None,
+        "failed_tasks_today": failed if queue_available else None,
+        "documents_processed_today": (
+            sum(task.queue == "document_processing" for task in completed) if queue_available else None
+        ),
+        "documents_processed_week": None,
+        "documents_processed_month": None,
+        "average_processing_time_ms": None,
+        "success_rate": len(completed) / processed if processed else None,
+        "error_rate": failed / processed if processed else None,
     }
 
 
-def _get_queue_metrics() -> dict[str, Any]:
-    """Get task queue metrics (queue disabled - synchronous mode)."""
-    # Queue system is disabled - using synchronous processing
+def _get_queue_metrics(tasks: list[TrackedTask]) -> dict[str, Any]:
+    """Count waiting and executing jobs from the same records as the task list."""
+    from src.queue import is_redis_available
+
+    available = is_redis_available()
+    pending = sum(task.status in PENDING_STATUSES for task in tasks)
     return {
-        "pending_tasks": 0,
-        "active_tasks": 0,
-        "worker_count": 0,
-        "mode": "synchronous",
+        "pending_tasks": pending if available else None,
+        "active_tasks": sum(not task.ready for task in tasks) - pending if available else None,
+        "worker_count": None,
+        "mode": "asynchronous" if available else "synchronous",
     }
 
 
@@ -93,7 +107,7 @@ def _get_queue_metrics() -> dict[str, Any]:
     summary="Get dashboard metrics",
     description="Get aggregated metrics for the dashboard.",
 )
-async def get_dashboard_metrics(
+def get_dashboard_metrics(
     http_request: Request,
 ) -> dict[str, Any]:
     """
@@ -112,13 +126,15 @@ async def get_dashboard_metrics(
         request_id=request_id,
     )
 
-    timestamp = datetime.now(UTC).isoformat()
+    now = datetime.now(UTC)
+    tasks = task_history(http_request)
+    queue = _get_queue_metrics(tasks)
 
     return {
         "system": _get_system_metrics(),
-        "processing": _get_processing_metrics(),
-        "queue": _get_queue_metrics(),
-        "timestamp": timestamp,
+        "processing": _get_processing_metrics(tasks, now, queue_available=queue["mode"] == "asynchronous"),
+        "queue": queue,
+        "timestamp": now.isoformat(),
     }
 
 
@@ -127,9 +143,9 @@ async def get_dashboard_metrics(
     summary="Get recent activity",
     description="Get recent processing activity.",
 )
-async def get_recent_activity(
+def get_recent_activity(
     http_request: Request,
-    limit: int = 10,
+    limit: int = Query(10, ge=1, le=100),
 ) -> list[dict[str, Any]]:
     """
     Get recent processing activity.
@@ -149,9 +165,25 @@ async def get_recent_activity(
         limit=limit,
     )
 
-    # In a real implementation, this would query from database
-    # For now, return empty list
-    return []
+    descriptions = {
+        "pending": "Document queued",
+        "retrying": "Document waiting to retry",
+        "completed": "Processing completed",
+        "failed": "Processing failed",
+        "cancelling": "Cancellation requested",
+        "cancelled": "Processing cancelled",
+    }
+    return [
+        {
+            "id": task.task_id,
+            "type": "error" if task.status == "failed" else "process",
+            "description": descriptions.get(task.status, "Processing document"),
+            "timestamp": task.activity_at,
+            "status": task.status,
+            "document_name": task.document_name,
+        }
+        for task in task_history(http_request)[:limit]
+    ]
 
 
 @router.get(
@@ -159,7 +191,7 @@ async def get_recent_activity(
     summary="Get dashboard summary",
     description="Get overall system summary for dashboard.",
 )
-async def get_dashboard_summary(
+def get_dashboard_summary(
     http_request: Request,
 ) -> dict[str, Any]:
     """
@@ -178,44 +210,22 @@ async def get_dashboard_summary(
         request_id=request_id,
     )
 
-    timestamp = datetime.now(UTC).isoformat()
+    from src.api.routes.health import _check_redis_health, _check_vlm_health
 
-    # Check service health
+    now = datetime.now(UTC)
     services = {
         "api": "healthy",
-        "database": "healthy",
-        "queue": "disabled",  # Queue system disabled - using synchronous processing
-        "vlm": "unknown",
+        "database": "unknown",
+        "queue": _check_redis_health()["status"],
+        "vlm": _check_vlm_health()["status"],
     }
 
-    # Check LM Studio connectivity
-    try:
-        import urllib.request
-
-        from src.config import get_settings
-
-        settings = get_settings()
-        lm_studio_url = str(settings.lm_studio.base_url)
-        models_url = f"{lm_studio_url}/models"
-
-        try:
-            req = urllib.request.Request(models_url, method="GET")
-            with urllib.request.urlopen(req, timeout=3) as response:  # nosec B310
-                if response.status == 200:
-                    services["vlm"] = "healthy"
-                else:
-                    services["vlm"] = "degraded"
-        except Exception:
-            services["vlm"] = "unhealthy"
-    except Exception:
-        services["vlm"] = "unhealthy"
-
     return {
-        "status": "operational",
+        "status": "operational" if services["queue"] == services["vlm"] == "healthy" else "degraded",
         "services": services,
         "metrics": {
             **_get_system_metrics(),
-            **_get_processing_metrics(),
+            **_get_processing_metrics(task_history(http_request), now, queue_available=services["queue"] == "healthy"),
         },
-        "timestamp": timestamp,
+        "timestamp": now.isoformat(),
     }

@@ -232,7 +232,7 @@ class RateLimiter:
         """
         self._default_rpm = default_rpm
         self._burst_size = burst_size
-        self._clients: dict[str, RateLimitState] = defaultdict(RateLimitState)
+        self._clients: dict[tuple[str, str | None], RateLimitState] = defaultdict(RateLimitState)
         self._endpoint_limits: dict[str, RateLimitConfig] = {}
         # V3 Phase 7 — per-tenant overrides. Quota is keyed by tenant
         # id; ``None`` for any tenant not in this map falls back to
@@ -312,6 +312,7 @@ class RateLimiter:
             if tenant_id is not None
             else None
         )
+        bucket_endpoint = None
         if tenant_config is not None:
             config = tenant_config
             # Bucket the tenant's traffic together regardless of
@@ -319,12 +320,14 @@ class RateLimiter:
             client_id = f"tenant:{tenant_id}"
         else:
             config = self._endpoint_limits.get(endpoint or "", None)
+            if config is not None:
+                bucket_endpoint = endpoint
         rpm = config.requests_per_minute if config else self._default_rpm
         burst = config.burst_size if config else self._burst_size
 
         with self._lock:
             # Get/create client state
-            state = self._clients[client_id]
+            state = self._clients[(client_id, bucket_endpoint)]
 
             # Cleanup old requests
             if now - state.last_cleanup > 10:

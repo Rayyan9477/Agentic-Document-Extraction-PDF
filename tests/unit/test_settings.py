@@ -292,7 +292,7 @@ class TestOtherSettingsClasses:
 
     def test_lm_studio_settings_defaults(self) -> None:
         """Test LMStudioSettings default values."""
-        settings = LMStudioSettings()
+        settings = LMStudioSettings(_env_file=None)
 
         assert str(settings.base_url) == "http://localhost:1234/v1"
         assert settings.model == "qwen3-vl"
@@ -300,6 +300,20 @@ class TestOtherSettingsClasses:
         assert settings.temperature == 0.1
         assert settings.timeout == 120
         assert settings.max_retries == 3
+
+    def test_lm_studio_settings_load_flat_dotenv_keys(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("LM_STUDIO_MODEL", raising=False)
+        monkeypatch.delenv("LM_STUDIO_REASONING_EFFORT", raising=False)
+        (tmp_path / ".env").write_text(
+            "LM_STUDIO_MODEL=qwen3.5-2b\nLM_STUDIO_REASONING_EFFORT=none\n",
+            encoding="utf-8",
+        )
+
+        settings = LMStudioSettings()
+
+        assert settings.model == "qwen3.5-2b"
+        assert settings.reasoning_effort == "none"
 
     def test_pdf_processing_defaults(self) -> None:
         """Test PDFProcessingSettings default values."""

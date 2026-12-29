@@ -55,8 +55,8 @@ class CeleryConfig:
     timezone: str = "UTC"
     enable_utc: bool = True
     task_track_started: bool = True
-    task_time_limit: int = 600  # 10 minutes
-    task_soft_time_limit: int = 540  # 9 minutes
+    task_time_limit: int | None = 600  # 10 minutes
+    task_soft_time_limit: int | None = 540  # 9 minutes
     task_acks_late: bool = True
     task_reject_on_worker_lost: bool = True
     worker_prefetch_multiplier: int = 1
@@ -93,6 +93,10 @@ class CeleryConfig:
             "result_expires": self.result_expires,
             "task_default_queue": self.task_default_queue,
             "task_routes": self.task_routes,
+            "task_default_priority": 3,
+            "broker_transport_options": {"queue_order_strategy": "priority"},
+            "redis_socket_connect_timeout": 2,
+            "redis_socket_timeout": 2,
         }
 
 
@@ -111,6 +115,11 @@ def create_celery_app(config: CeleryConfig | None = None) -> Celery:
     # Try to get Redis URL from settings
     try:
         settings = get_settings()
+        if hasattr(settings, "celery"):
+            hard_limit = settings.celery.task_time_limit
+            soft_limit = settings.celery.task_soft_time_limit
+            config.task_time_limit = hard_limit or None
+            config.task_soft_time_limit = min(soft_limit, hard_limit or soft_limit) or None
         if hasattr(settings, "redis_url") and settings.redis_url:
             config.broker_url = settings.redis_url
             # Parse Redis URL properly to set result backend to a different DB

@@ -11,9 +11,12 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
+from uuid import uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi import Path as FastAPIPath
+from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from src.api.models import (
     AsyncProcessResponse,
@@ -31,17 +34,30 @@ from src.api.models import (
     PreviewResponse,
     PreviewStyleEnum,
     ProcessingMetadata,
+    ProcessingPriority,
     ProcessRequest,
     ProcessResponse,
     TaskStatusEnum,
     ValidationResult,
 )
 from src.config import get_logger
+from src.pipeline.document_job import (
+    ExtractionDeadlineExceeded,
+    export_document_result,
+    extraction_deadline,
+    protect_document,
+    protect_result,
+    resolve_document_schema,
+    run_with_deadline,
+    write_requested_exports,
+)
+from src.preprocessing.base_processor import SUPPORTED_EXTENSIONS
 from src.security.path_validator import (
     PathTraversalError,
     PathValidationError,
     SecurePathValidator,
 )
+from src.storage.result_store import get_result_store, result_visible_to
 
 
 logger = get_logger(__name__)
@@ -63,11 +79,7 @@ ALLOWED_OUTPUT_DIRECTORIES: list[str] = [
 ]
 
 # Supported document extensions for upload/processing
-SUPPORTED_DOCUMENT_EXTENSIONS = [
-    ".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp",
-    ".docx", ".doc", ".xlsx", ".csv",
-    ".dcm", ".dicom", ".edi", ".x12", ".835", ".837",
-]
+SUPPORTED_DOCUMENT_EXTENSIONS = sorted(SUPPORTED_EXTENSIONS)
 
 # Initialize validators
 _pdf_validator = SecurePathValidator(
@@ -83,6 +95,36 @@ _output_validator = SecurePathValidator(
     allow_absolute_paths=True,
     resolve_symlinks=True,
 )
+
+def _document_owner(request: Request) -> tuple[str | None, str | None]:
+    return getattr(request.state, "tenant_id", None), getattr(request.state, "user_id", None)
+
+
+def _saved_document(processing_id: str, request: Request) -> dict[str, Any]:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{16,64}", processing_id):
+        raise HTTPException(status_code=422, detail="Invalid processing ID.")
+    result = get_result_store().get(processing_id)
+    if not result or not result_visible_to(result, *_document_owner(request)):
+        raise HTTPException(status_code=404, detail="Document result not found.")
+    return result
+
+
+def _validate_schema(schema_name: str | None) -> None:
+    try:
+        resolve_document_schema(schema_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _source_path(state: dict[str, Any]) -> Path | None:
+    source = (state.get("_job") or {}).get("source_path", state.get("pdf_path"))
+    if not source or state.get("phi_protected"):
+        return None
+    try:
+        path = _pdf_validator.validate(source)
+    except (PathValidationError, PathTraversalError):
+        return None
+    return path if path.is_file() else None
 
 
 def _map_confidence_level(confidence: float) -> ConfidenceLevelEnum:
@@ -104,7 +146,7 @@ def _build_process_response(
     data = {}
     for field_name, field_data in merged.items():
         if isinstance(field_data, dict):
-            data[field_name] = field_data.get("value")
+            data[field_name] = field_data.get("value") if "value" in field_data else field_data
         else:
             data[field_name] = field_data
 
@@ -139,14 +181,14 @@ def _build_process_response(
     # Build metadata
     metadata = ProcessingMetadata(
         processing_id=state.get("processing_id", ""),
-        pdf_path=state.get("pdf_path", ""),
+        pdf_path=Path(state.get("pdf_path") or "").name,
         pdf_hash=state.get("pdf_hash", ""),
         document_type=state.get("document_type", ""),
         schema_name=state.get("selected_schema_name", ""),
-        page_count=len(state.get("page_images", [])),
+        page_count=state.get("page_count", len(state.get("page_images") or [])),
         start_time=state.get("start_time", ""),
         end_time=state.get("end_time"),
-        processing_time_ms=state.get("total_processing_time_ms", 0),
+        processing_time_ms=state.get("total_processing_time_ms") or state.get("total_processing_ms") or 0,
         total_vlm_calls=state.get("total_vlm_calls", 0),
         retry_count=state.get("retry_count", 0),
     )
@@ -170,10 +212,14 @@ def _build_process_response(
         overall_confidence=overall_confidence,
         confidence_level=_map_confidence_level(overall_confidence),
         requires_human_review=state.get("requires_human_review", False),
-        human_review_reason=state.get("human_review_reason", ""),
+        human_review_reason=state.get("human_review_reason") or "",
         output_path=output_path,
         errors=state.get("errors", []),
         warnings=state.get("warnings", []),
+        document_name=(state.get("_job") or {}).get("document_name") or Path(state.get("pdf_path") or "").name or None,
+        records=(state.get("multi_record") or {}).get("records", []),
+        can_reprocess=_source_path(state) is not None,
+        phi_protected=bool(state.get("phi_protected")),
     )
 
 
@@ -256,17 +302,31 @@ async def process_document(
             detail=f"PDF file not found: {request.pdf_path}",
         )
 
+    _validate_schema(request.schema_name)
     if request.async_processing:
         # Queue for async processing
+        from src.queue.task_history import submit_document_task
         from src.queue.tasks import process_document_task
 
-        task = process_document_task.delay(
+        task = await run_in_threadpool(
+            submit_document_task,
+            process_document_task,
+            tenant_id=getattr(http_request.state, "tenant_id", None),
+            user_id=getattr(http_request.state, "user_id", None),
+            document_name=(
+                "Protected document" if protect_document(request.mask_phi, request.phi_mode) else validated_pdf_path.name
+            ),
             pdf_path=str(validated_pdf_path),
             output_dir=request.output_dir,
             schema_name=request.schema_name,
             export_format=request.export_format.value,
             mask_phi=request.mask_phi,
             priority=request.priority.value,
+            callback_url=request.callback_url,
+            extraction_mode=request.extraction_mode.value,
+            profile_override=request.profile_override,
+            modality_override=request.modality_override,
+            phi_mode=request.phi_mode,
         )
 
         return AsyncProcessResponse(
@@ -276,189 +336,69 @@ async def process_document(
             status_url=f"/api/v1/tasks/{task.id}",
         )
 
-    # Sync processing
     try:
-        use_multi_record = request.extraction_mode in (
-            ExtractionModeEnum.MULTI,
-            ExtractionModeEnum.AUTO,
-        )
-
-        if use_multi_record:
-            # Multi-record extraction: returns per-record results
-            return _run_multi_record_sync(request, request_id)
-        # Legacy single-record extraction
-        return _run_single_record_sync(request, request_id)
-
-    except Exception as e:
-        logger.error(
-            "document_process_error",
-            request_id=request_id,
-            error=str(e),
-        )
-        raise HTTPException(
-            status_code=500,
-            detail=f"Processing failed: {e!s}",
-        )
+        return await run_in_threadpool(_process_sync, request, pdf_path, _document_owner(http_request))
+    except ExtractionDeadlineExceeded as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("document_process_error", request_id=request_id, error_type=type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Document extraction failed.") from exc
 
 
-def _run_single_record_sync(
-    request: ProcessRequest,
-    request_id: str,
-) -> ProcessResponse:
-    """Run single-record extraction (legacy pipeline)."""
-    from src.pipeline.graph import run_extraction_pipeline
-
-    result = run_extraction_pipeline(
-        pdf_path=request.pdf_path,
-        schema_name=request.schema_name,
-        profile_override=request.profile_override,
-        modality_override=request.modality_override or None,
+def _process_sync(
+    request: ProcessRequest, source: Path, owner: tuple[str | None, str | None]
+) -> ProcessResponse | MultiRecordResponse:
+    protected = protect_document(request.mask_phi, request.phi_mode)
+    state = run_with_deadline(
+        extraction_deadline(), pdf_path=str(source), schema_name=request.schema_name,
+        profile_override=request.profile_override, modality_override=request.modality_override,
+        extraction_mode=request.extraction_mode.value, protect_phi=protected,
     )
+    state["_job"] = {
+        "tenant_id": owner[0], "user_id": owner[1],
+        "document_name": "Protected document" if protected else source.name,
+        "source_path": "" if protected else str(source.resolve()),
+        "options": request.model_dump(
+            mode="json",
+            include={"schema_name", "profile_override", "modality_override", "extraction_mode",
+                     "priority", "export_format", "mask_phi", "phi_mode"},
+        ),
+    }
+    processing_id = state["processing_id"]
+    get_result_store().save(processing_id, state)
+    output_paths = {}
+    if request.output_dir and state.get("status") != "failed":
+        output_paths = write_requested_exports(state, request.export_format.value, request.output_dir)
 
-    output_path = ""
-    if request.output_dir:
-        output_base = Path(request.output_dir) / result.get("processing_id", "output")
-        output_paths = []
+    multi = state.get("multi_record")
+    if not multi or state.get("status") == "failed":
+        return _build_process_response(state, "; ".join(output_paths.values()))
 
-        if request.export_format in (
-            ExportFormatEnum.JSON,
-            ExportFormatEnum.BOTH,
-            ExportFormatEnum.ALL,
-        ):
-            from src.export import ExportFormat, export_to_json
+    from src.export.consolidated_export import detect_duplicates
+    from src.extraction.multi_record import ExtractedRecord
 
-            json_path = output_base.with_suffix(".json")
-            export_to_json(result, output_path=json_path, format=ExportFormat.DETAILED)
-            output_paths.append(str(json_path))
-
-        if request.export_format in (
-            ExportFormatEnum.EXCEL,
-            ExportFormatEnum.BOTH,
-            ExportFormatEnum.ALL,
-        ):
-            from src.export import export_to_excel
-
-            excel_path = output_base.with_suffix(".xlsx")
-            export_to_excel(result, output_path=excel_path, mask_phi=request.mask_phi)
-            output_paths.append(str(excel_path))
-
-        if request.export_format in (ExportFormatEnum.MARKDOWN, ExportFormatEnum.ALL):
-            from src.export import MarkdownStyle, export_to_markdown
-
-            md_path = output_base.with_suffix(".md")
-            export_to_markdown(
-                result, output_path=md_path, style=MarkdownStyle.DETAILED, mask_phi=request.mask_phi
-            )
-            output_paths.append(str(md_path))
-
-        output_path = "; ".join(output_paths) if output_paths else ""
-
-    return _build_process_response(result, output_path)
-
-
-def _run_multi_record_sync(
-    request: ProcessRequest,
-    request_id: str,
-) -> MultiRecordResponse:
-    """Run multi-record extraction (per-entity boundary detection)."""
-    from src.config import get_extraction_config
-    from src.export.consolidated_export import (
-        detect_duplicates,
-        export_excel,
-        export_json,
-        export_markdown,
-    )
-    from src.pipeline.runner import PipelineRunner
-
-    cfg = get_extraction_config()
-
-    runner = PipelineRunner(enable_checkpointing=False)
-    result = runner.extract_multi_record(
-        pdf_path=request.pdf_path,
-        enable_validation=cfg["enable_validation_stage"],
-        enable_self_correction=cfg["enable_self_correction"],
-        confidence_threshold=cfg["validation_confidence_threshold"],
-        enable_consensus=cfg["enable_consensus_for_critical_fields"],
-        critical_field_keywords=cfg["critical_field_keywords"],
-        max_fields_per_call=cfg["max_fields_per_extraction_call"],
-        enable_schema_decomposition=cfg["enable_schema_decomposition"],
-        enable_synthetic_examples=cfg["enable_synthetic_few_shot_examples"],
-    )
-
-    # Build response records
-    records = [
-        MultiRecordItem(
-            record_id=r.record_id,
-            page_number=r.page_number,
-            primary_identifier=r.primary_identifier,
-            entity_type=r.entity_type,
-            fields=r.fields,
-            confidence=r.confidence,
-            extraction_time_ms=r.extraction_time_ms,
-        )
-        for r in result.records
-    ]
-
-    # Detect duplicates
-    dups = detect_duplicates(result.records)
-    duplicates = [
-        MultiRecordDuplicate(
-            primary_identifier=ident.title(),
-            occurrences=len(indices),
-            pages=[result.records[i].page_number for i in indices],
-            record_ids=[result.records[i].record_id for i in indices],
-        )
-        for ident, indices in dups.items()
-    ]
-
-    # Export if output_dir specified
-    output_paths: dict[str, str] = {}
-    if request.output_dir:
-        out_dir = Path(request.output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        stem = Path(request.pdf_path).stem
-
-        if request.export_format in (
-            ExportFormatEnum.JSON,
-            ExportFormatEnum.BOTH,
-            ExportFormatEnum.ALL,
-        ):
-            p = out_dir / f"{stem}_multi_record.json"
-            export_json(result, p)
-            output_paths["json"] = str(p)
-
-        if request.export_format in (
-            ExportFormatEnum.EXCEL,
-            ExportFormatEnum.BOTH,
-            ExportFormatEnum.ALL,
-        ):
-            p = out_dir / f"{stem}_multi_record.xlsx"
-            export_excel(result, p)
-            output_paths["excel"] = str(p)
-
-        if request.export_format in (ExportFormatEnum.MARKDOWN, ExportFormatEnum.ALL):
-            p = out_dir / f"{stem}_multi_record.md"
-            export_markdown(result, p)
-            output_paths["markdown"] = str(p)
-
-    # Count unique
-    dup_indices: set[int] = set()
-    for indices in dups.values():
-        dup_indices.update(indices)
-    unique_count = result.total_records - len(dup_indices) + len(dups)
-
+    records = multi["records"]
+    dups = detect_duplicates([ExtractedRecord(**record) for record in records])
+    duplicate_indices = set().union(*dups.values())
     return MultiRecordResponse(
-        pdf_path=request.pdf_path,
-        document_type=result.document_type,
-        entity_type=result.entity_type,
-        total_pages=result.total_pages,
-        total_records=result.total_records,
-        unique_records=unique_count,
-        schema_fields=result.schema.get("fields", []),
-        records=records,
-        duplicates=duplicates,
-        total_vlm_calls=result.total_vlm_calls,
-        processing_time_ms=result.total_processing_time_ms,
+        processing_id=processing_id,
+        pdf_path="" if protected else source.name,
+        document_type=multi["document_type"],
+        entity_type=multi["entity_type"],
+        total_pages=multi["total_pages"],
+        total_records=multi["total_records"],
+        unique_records=len(records) - len(duplicate_indices) + len(dups),
+        schema_fields=multi["schema"].get("fields", []),
+        records=[MultiRecordItem(**record) for record in records],
+        duplicates=[
+            MultiRecordDuplicate(
+                primary_identifier=ident.title(), occurrences=len(indices),
+                pages=[records[i]["page_number"] for i in indices], record_ids=[records[i]["record_id"] for i in indices],
+            )
+            for ident, indices in dups.items()
+        ],
+        total_vlm_calls=multi["total_vlm_calls"],
+        processing_time_ms=multi["total_processing_time_ms"],
         output_paths=output_paths,
     )
 
@@ -475,7 +415,7 @@ async def upload_document(
     schema_name: str | None = Form(None),
     export_format: ExportFormatEnum = Form(ExportFormatEnum.JSON),
     mask_phi: bool = Form(False),
-    priority: str = Form("normal"),
+    priority: ProcessingPriority = Form(ProcessingPriority.NORMAL),
     extraction_mode: ExtractionModeEnum = Form(ExtractionModeEnum.MULTI),
     profile_override: str | None = Form(None),
     modality_override: str | None = Form(None),
@@ -504,6 +444,8 @@ async def upload_document(
         HTTPException: If upload or processing fails.
     """
     request_id = getattr(http_request.state, "request_id", "")
+    _validate_schema(schema_name)
+    protected = protect_document(mask_phi, phi_mode)
 
     # Phase K — parse modality_override (sent as JSON-encoded list).
     parsed_modality_override: list[str] = []
@@ -511,17 +453,19 @@ async def upload_document(
         try:
             import json as _json
             decoded = _json.loads(modality_override)
-            if isinstance(decoded, list):
-                parsed_modality_override = [str(m) for m in decoded if isinstance(m, str)]
+            allowed_modalities = {"printed", "handwritten", "visual", "fax", "table", "form"}
+            if not isinstance(decoded, list) or any(
+                not isinstance(item, str) or item not in allowed_modalities for item in decoded
+            ):
+                raise ValueError
+            parsed_modality_override = decoded
         except (ValueError, TypeError):
-            # Tolerate bad input — silently fall back to auto-detect rather
-            # than reject the upload over a malformed override.
-            parsed_modality_override = []
+            raise HTTPException(status_code=422, detail="Invalid document modalities.") from None
 
     logger.info(
         "document_upload_request",
         request_id=request_id,
-        filename=file.filename,
+        filename="Protected document" if protected else file.filename,
         file_size=file.size,
         schema_name=schema_name,
         profile_override=profile_override,
@@ -549,6 +493,15 @@ async def upload_document(
             detail="File size exceeds 50MB limit",
         )
 
+    from src.queue import is_redis_available, process_document_task
+
+    if not await run_in_threadpool(is_redis_available):
+        logger.warning("document_upload_queue_unavailable", request_id=request_id)
+        raise HTTPException(
+            status_code=503,
+            detail="The processing queue is unavailable. Try again when Redis and the document worker are running.",
+        )
+
     # Create temp directory for uploads
     upload_dir = Path(tempfile.gettempdir()) / "doc_uploads"
     upload_dir.mkdir(exist_ok=True)
@@ -571,9 +524,10 @@ async def upload_document(
         return filename
 
     safe_name = secure_filename(file.filename or f"upload{file_ext}")
-    temp_file_path = upload_dir / f"{request_id}_{safe_name}"
+    stored_name = f"protected{file_ext}" if protected else safe_name
+    temp_file_path = upload_dir / f"{uuid4().hex}_{stored_name}"
     try:
-        with temp_file_path.open("wb") as buffer:
+        with temp_file_path.open("xb") as buffer:
             shutil.copyfileobj(file.file, buffer)
     except Exception as e:
         logger.error(
@@ -588,15 +542,21 @@ async def upload_document(
 
     # Queue for async processing
     try:
-        from src.queue.tasks import process_document_task
+        from src.queue.task_history import submit_document_task
 
-        task = process_document_task.delay(
+        task = await run_in_threadpool(
+            submit_document_task,
+            process_document_task,
+            tenant_id=getattr(http_request.state, "tenant_id", None),
+            user_id=getattr(http_request.state, "user_id", None),
+            document_name="Protected document" if protected else safe_name,
+            managed_upload=True,
             pdf_path=str(temp_file_path),
             output_dir="./output",
             schema_name=schema_name,
             export_format=export_format.value,
             mask_phi=mask_phi,
-            priority=priority,
+            priority=priority.value,
             extraction_mode=extraction_mode.value,
             profile_override=profile_override,
             modality_override=parsed_modality_override,
@@ -631,8 +591,8 @@ async def upload_document(
             error=str(e),
         )
         raise HTTPException(
-            status_code=500,
-            detail=f"Failed to queue document for processing: {e!s}",
+            status_code=503,
+            detail="The document could not be queued. Check that Redis and the document worker are running, then try again.",
         )
 
 
@@ -719,12 +679,19 @@ async def batch_process_documents(
             detail=f"PDF files not found: {', '.join(missing_files)}",
         )
 
+    _validate_schema(request.schema_name)
     if request.async_processing:
         # Queue for async processing
+        from src.queue.task_history import submit_document_task
         from src.queue.tasks import batch_process_task
 
-        task = batch_process_task.delay(
-            pdf_paths=request.pdf_paths,
+        task = await run_in_threadpool(
+            submit_document_task,
+            batch_process_task,
+            tenant_id=getattr(http_request.state, "tenant_id", None),
+            user_id=getattr(http_request.state, "user_id", None),
+            document_name=f"Batch of {len(request.pdf_paths)} documents",
+            pdf_paths=[str(path) for path in validated_paths],
             output_dir=request.output_dir,
             schema_name=request.schema_name,
             export_format=request.export_format.value,
@@ -739,188 +706,147 @@ async def batch_process_documents(
             status_url=f"/api/v1/tasks/{task.id}",
         )
 
-    # Sync processing
-    try:
-        from src.export import ExportFormat, export_to_excel, export_to_json
-        from src.pipeline.graph import run_extraction_pipeline
+    started_at = datetime.now(UTC)
+    results = []
+    protected = protect_document(request.mask_phi, None)
+    for path in validated_paths:
+        source_label = "" if protected else str(path)
+        try:
+            item = ProcessRequest(
+                pdf_path=str(path), schema_name=request.schema_name, export_format=request.export_format,
+                output_dir=request.output_dir, mask_phi=request.mask_phi, extraction_mode=ExtractionModeEnum.SINGLE,
+            )
+            result = await run_in_threadpool(_process_sync, item, path, _document_owner(http_request))
+            assert isinstance(result, ProcessResponse)
+            results.append(BatchItemResult(
+                pdf_path=source_label, processing_id=result.processing_id, status=result.status,
+                field_count=len(result.data), overall_confidence=result.overall_confidence,
+                output_path=result.output_path or "", errors=result.errors,
+            ))
+        except Exception:
+            results.append(BatchItemResult(
+                pdf_path=source_label, processing_id="", status=TaskStatusEnum.FAILED,
+                errors=["Document processing failed."],
+            ))
+        if request.stop_on_error and results[-1].status == TaskStatusEnum.FAILED:
+            break
 
-        started_at = datetime.now(UTC)
-        results: list[BatchItemResult] = []
-        successful = 0
-        failed = 0
-
-        for pdf_path in request.pdf_paths:
-            try:
-                result = run_extraction_pipeline(
-                    pdf_path=pdf_path,
-                    schema_name=request.schema_name,
-                )
-
-                output_path = ""
-                if request.output_dir:
-                    output_base = Path(request.output_dir) / result.get("processing_id", "output")
-
-                    if request.export_format in (ExportFormatEnum.JSON, ExportFormatEnum.BOTH):
-                        json_path = output_base.with_suffix(".json")
-                        export_to_json(result, output_path=json_path, format=ExportFormat.DETAILED)
-                        output_path = str(json_path)
-
-                    if request.export_format in (ExportFormatEnum.EXCEL, ExportFormatEnum.BOTH):
-                        excel_path = output_base.with_suffix(".xlsx")
-                        export_to_excel(result, output_path=excel_path, mask_phi=request.mask_phi)
-                        if request.export_format == ExportFormatEnum.EXCEL:
-                            output_path = str(excel_path)
-
-                results.append(
-                    BatchItemResult(
-                        pdf_path=pdf_path,
-                        processing_id=result.get("processing_id", ""),
-                        status=TaskStatusEnum.COMPLETED,
-                        field_count=len(result.get("merged_extraction", {})),
-                        overall_confidence=result.get("overall_confidence", 0.0),
-                        output_path=output_path,
-                        errors=[],
-                    )
-                )
-                successful += 1
-
-            except Exception as e:
-                results.append(
-                    BatchItemResult(
-                        pdf_path=pdf_path,
-                        processing_id="",
-                        status=TaskStatusEnum.FAILED,
-                        field_count=0,
-                        overall_confidence=0.0,
-                        output_path="",
-                        errors=[str(e)],
-                    )
-                )
-                failed += 1
-
-                if request.stop_on_error:
-                    break
-
-        completed_at = datetime.now(UTC)
-        duration_ms = int((completed_at - started_at).total_seconds() * 1000)
-
-        return BatchProcessResponse(
-            batch_id=request_id,
-            status=TaskStatusEnum.COMPLETED if failed == 0 else TaskStatusEnum.FAILED,
-            total_documents=len(request.pdf_paths),
-            successful=successful,
-            failed=failed,
-            started_at=started_at.isoformat(),
-            completed_at=completed_at.isoformat(),
-            duration_ms=duration_ms,
-            results=results,
-        )
-
-    except Exception as e:
-        logger.error(
-            "batch_process_error",
-            request_id=request_id,
-            error=str(e),
-        )
-        raise HTTPException(
-            status_code=500,
-            detail=f"Batch processing failed: {e!s}",
-        )
+    completed_at = datetime.now(UTC)
+    failed = sum(item.status == TaskStatusEnum.FAILED for item in results)
+    return BatchProcessResponse(
+        batch_id=request_id,
+        status=TaskStatusEnum.FAILED if failed else TaskStatusEnum.COMPLETED,
+        total_documents=len(request.pdf_paths), successful=len(results) - failed, failed=failed,
+        started_at=started_at.isoformat(), completed_at=completed_at.isoformat(),
+        duration_ms=int((completed_at - started_at).total_seconds() * 1000), results=results,
+    )
 
 
-@router.get(
-    "/documents/{processing_id}",
-    response_model=ProcessResponse,
-    summary="Get processing result",
-    description="Retrieve the result of a previous processing request.",
-)
-async def get_processing_result(
-    processing_id: Annotated[
-        str,
-        FastAPIPath(
-            min_length=16,
-            max_length=64,
-            pattern=r"^[a-zA-Z0-9\-_]+$",
-            description="Unique processing ID (alphanumeric, dashes, underscores only)",
-        ),
-    ],
+@router.get("/documents", response_model=list[ProcessResponse], summary="List saved document results")
+def list_documents(
     http_request: Request,
-) -> ProcessResponse:
-    """
-    Get the result of a previous processing request.
+    limit: int = Query(100, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> list[ProcessResponse]:
+    return [
+        _build_process_response({
+            "processing_id": item["processing_id"],
+            "document_type": item["document_type"],
+            "status": item["status"],
+            "overall_confidence": item["overall_confidence"],
+            "start_time": item["stored_at"] or "",
+            "page_count": item["page_count"],
+            "total_processing_time_ms": item["processing_time_ms"],
+            "requires_human_review": item["requires_human_review"],
+            "_job": {"document_name": item["document_name"]},
+        })
+        for item in get_result_store().list_results(limit, offset, visible_to=_document_owner(http_request))
+    ]
 
-    Args:
-        processing_id: Unique processing ID (validated format).
-        http_request: HTTP request object.
 
-    Returns:
-        Processing result.
+@router.get("/documents/{processing_id}", response_model=ProcessResponse, summary="Get a saved result")
+def get_processing_result(processing_id: str, http_request: Request, mask_phi: bool = False) -> ProcessResponse:
+    result = _saved_document(processing_id, http_request)
+    if mask_phi and not result.get("phi_protected"):
+        return _build_process_response(protect_result(result))
+    return _build_process_response(result)
 
-    Raises:
-        HTTPException: If processing ID not found or invalid format.
-    """
-    request_id = getattr(http_request.state, "request_id", "")
 
-    # SECURITY: Additional validation for processing_id format
-    if not re.match(r"^[a-zA-Z0-9\-_]{16,64}$", processing_id):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid processing ID format",
-        )
-
-    logger.info(
-        "get_result_request",
-        request_id=request_id,
-        processing_id=processing_id,
-    )
-
-    # This would typically retrieve from a database
-    # For now, return a not found error
-    raise HTTPException(
-        status_code=404,
-        detail=f"Processing result not found: {processing_id}",
-    )
+@router.delete("/documents/{processing_id}", summary="Delete a saved extraction result")
+def delete_document(processing_id: str, http_request: Request) -> dict[str, bool]:
+    _saved_document(processing_id, http_request)
+    if not get_result_store().delete(processing_id):
+        raise HTTPException(status_code=409, detail="The saved result could not be removed.")
+    return {"deleted": True}
 
 
 @router.post(
     "/documents/{processing_id}/reprocess",
-    response_model=ProcessResponse | AsyncProcessResponse,
-    summary="Reprocess a document",
-    description="Reprocess a previously failed or completed document.",
+    response_model=AsyncProcessResponse,
+    summary="Reprocess a saved document",
 )
-async def reprocess_document(
+def reprocess_document(processing_id: str, http_request: Request) -> AsyncProcessResponse:
+    from src.queue import is_redis_available, process_document_task
+    from src.queue.task_history import submit_document_task
+
+    result = _saved_document(processing_id, http_request)
+    source = _source_path(result)
+    if source is None:
+        raise HTTPException(status_code=409, detail="Upload the original file again to reprocess this document.")
+    if not is_redis_available():
+        raise HTTPException(status_code=503, detail="The processing queue is unavailable.")
+    job = result.get("_job") or {}
+    tenant_id, user_id = _document_owner(http_request)
+    options = job.get("options") or {"schema_name": result.get("selected_schema_name") or None}
+    if not job:
+        # Older adaptive runs have generated schema names that are not registered.
+        try:
+            resolve_document_schema(options["schema_name"])
+        except ValueError:
+            options = {}
+    task = submit_document_task(
+        process_document_task,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        document_name=job.get("document_name") or source.name,
+        pdf_path=str(source),
+        **options,
+    )
+    return AsyncProcessResponse(
+        task_id=task.id, status=TaskStatusEnum.PENDING, message="Document queued for reprocessing",
+        status_url=f"/api/v1/tasks/{task.id}",
+    )
+
+
+@router.get("/documents/{processing_id}/export", summary="Download a saved document result")
+def download_document(
     processing_id: str,
     http_request: Request,
-    async_processing: bool = True,
-) -> ProcessResponse | AsyncProcessResponse:
-    """
-    Reprocess a document.
-
-    Args:
-        processing_id: Original processing ID.
-        http_request: HTTP request object.
-        async_processing: Whether to process asynchronously.
-
-    Returns:
-        New processing result or task ID.
-
-    Raises:
-        HTTPException: If original processing not found.
-    """
-    request_id = getattr(http_request.state, "request_id", "")
-
-    logger.info(
-        "reprocess_request",
-        request_id=request_id,
-        processing_id=processing_id,
-    )
-
-    # This would typically retrieve the original request from a database
-    # For now, return a not found error
-    raise HTTPException(
-        status_code=404,
-        detail=f"Original processing not found: {processing_id}",
-    )
+    format: str = Query("json", pattern=r"^(json|excel|markdown|fhir)$"),
+    mask_phi: bool = False,
+) -> Response:
+    result = _saved_document(processing_id, http_request)
+    if mask_phi and not result.get("phi_protected"):
+        result = protect_result(result)
+    suffix, mime = {
+        "json": (".json", "application/json"),
+        "excel": (".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "markdown": (".md", "text/markdown"),
+        "fhir": (".fhir.json", "application/fhir+json"),
+    }[format]
+    if format == "fhir" and result.get("multi_record"):
+        raise HTTPException(status_code=422, detail="FHIR export requires a single-record result.")
+    with tempfile.TemporaryDirectory() as directory:
+        filename = processing_id + suffix
+        artifact = Path(directory) / filename
+        try:
+            export_document_result(result, format, artifact)
+        except ImportError as exc:
+            raise HTTPException(status_code=501, detail="This server is missing the requested exporter.") from exc
+        return Response(
+            content=artifact.read_bytes(), media_type=mime,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
 
 @router.post(
@@ -970,32 +896,22 @@ async def generate_preview(
     md_style = style_map.get(request.style, MarkdownStyle.DETAILED)
 
     # Retrieve result from storage
-    from src.storage import get_result
-
-    stored_result = get_result(request.processing_id)
-
-    if stored_result is None:
-        logger.warning(
-            "preview_not_found",
-            request_id=request_id,
-            processing_id=request.processing_id,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No results found for processing ID: {request.processing_id}",
-        )
-
-    # Remove storage metadata before processing
-    stored_result.pop("_storage_metadata", None)
+    stored_result = await run_in_threadpool(_saved_document, request.processing_id, http_request)
+    if request.mask_phi and not stored_result.get("phi_protected"):
+        stored_result = await run_in_threadpool(protect_result, stored_result)
 
     # Generate markdown preview
-    content = export_to_markdown(
-        stored_result,
-        style=md_style,
-        include_confidence_indicators=request.include_confidence,
-        include_validation=request.include_validation,
-        mask_phi=request.mask_phi,
-    )
+    if stored_result.get("multi_record"):
+        with tempfile.TemporaryDirectory() as directory:
+            artifact = Path(directory) / "preview.md"
+            await run_in_threadpool(export_document_result, stored_result, "markdown", artifact)
+            content = artifact.read_text(encoding="utf-8")
+    else:
+        content = await run_in_threadpool(
+            export_to_markdown, stored_result, style=md_style,
+            include_confidence_indicators=request.include_confidence,
+            include_validation=request.include_validation,
+        )
 
     return PreviewResponse(
         processing_id=request.processing_id,
@@ -1014,7 +930,7 @@ async def generate_preview(
         "to render the source page next to the structured extraction."
     ),
 )
-async def get_document_page_image(
+def get_document_page_image(
     processing_id: Annotated[
         str,
         FastAPIPath(
@@ -1049,6 +965,23 @@ async def get_document_page_image(
     if not re.match(r"^[a-zA-Z0-9\-_]{16,64}$", processing_id):
         raise HTTPException(status_code=400, detail="Invalid processing ID format")
 
+    saved = get_result_store().get(processing_id)
+    if saved:
+        if not result_visible_to(saved, *_document_owner(http_request)):
+            raise HTTPException(status_code=404, detail="Document not found.")
+        source = _source_path(saved)
+        if not source or source.suffix.lower() != ".pdf":
+            raise HTTPException(status_code=404, detail="Source page is unavailable.")
+        import pymupdf
+
+        with pymupdf.open(source) as document:
+            if page_number > len(document):
+                raise HTTPException(status_code=404, detail="Page not found.")
+            raw_bytes = document[page_number - 1].get_pixmap(dpi=120).tobytes("png")
+        return Response(content=raw_bytes, media_type="image/png")
+
+    if not result_visible_to({}, *_document_owner(http_request)):
+        raise HTTPException(status_code=404, detail="Document not found.")
     orch = getattr(http_request.app.state, "orchestrator", None)
     if orch is None:
         raise HTTPException(
@@ -1100,7 +1033,7 @@ async def get_document_page_image(
         "audit timeline without pulling the full extraction payload."
     ),
 )
-async def get_document_provenance(
+def get_document_provenance(
     processing_id: Annotated[
         str,
         FastAPIPath(
@@ -1122,14 +1055,12 @@ async def get_document_provenance(
     if not re.match(r"^[a-zA-Z0-9\-_]{16,64}$", processing_id):
         raise HTTPException(status_code=400, detail="Invalid processing ID format")
 
-    orch = getattr(http_request.app.state, "orchestrator", None)
-    if orch is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Document state retrieval not available in this deployment",
-        )
-
-    state = orch.get_checkpoint_state(processing_id)
+    state = get_result_store().get(processing_id)
+    if state and not result_visible_to(state, *_document_owner(http_request)):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if state is None and result_visible_to({}, *_document_owner(http_request)):
+        orch = getattr(http_request.app.state, "orchestrator", None)
+        state = orch.get_checkpoint_state(processing_id) if orch else None
     if state is None:
         raise HTTPException(
             status_code=404,

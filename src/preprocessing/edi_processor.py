@@ -1,5 +1,5 @@
 """
-EDI X12 processor for 837 (claims) and 835 (remittance) transactions.
+EDI X12 processor for interchange files, including 835, 837, and 845.
 
 Unlike image-based processors, EDI files are text-based and produce
 structured data directly. The processor also renders a visual
@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from src.config import get_logger
 from src.preprocessing.base_processor import (
+    EDI_EXTENSIONS,
     BaseFileProcessor,
     FileValidationError,
 )
@@ -24,6 +25,7 @@ from src.preprocessing.pdf_processor import (
     PDFMetadata,
     ProcessingResult,
 )
+from src.preprocessing.x12 import split_x12_segments
 
 
 logger = get_logger(__name__)
@@ -39,7 +41,7 @@ MAX_FILE_SIZE_MB = 50
 
 class EDIProcessor(BaseFileProcessor):
     """
-    Process EDI X12 837/835 transaction files.
+    Process EDI X12 transaction files.
 
     Parses segment-delimited EDI content and renders a human-readable
     visual representation for VLM extraction. Also stores the parsed
@@ -55,7 +57,7 @@ class EDIProcessor(BaseFileProcessor):
             raise FileValidationError(f"File not found: {file_path}")
 
         suffix = file_path.suffix.lower()
-        if suffix not in (".edi", ".x12", ".835", ".837"):
+        if suffix not in EDI_EXTENSIONS:
             raise FileValidationError(f"Not an EDI file: {suffix}")
 
         size_mb = file_path.stat().st_size / (1024 * 1024)
@@ -65,7 +67,7 @@ class EDIProcessor(BaseFileProcessor):
             )
 
         # Check for ISA header
-        with file_path.open("r", encoding="utf-8", errors="replace") as f:
+        with file_path.open("r", encoding="utf-8-sig", errors="replace") as f:
             header = f.read(3)
             if header != "ISA":
                 raise FileValidationError(
@@ -81,13 +83,15 @@ class EDIProcessor(BaseFileProcessor):
         processing_id = f"edi_{secrets.token_hex(8)}"
         warnings: list[str] = []
 
-        raw_content = file_path.read_text(encoding="utf-8", errors="replace")
+        raw_content = file_path.read_text(encoding="utf-8-sig", errors="replace")
 
         # Detect delimiters from ISA segment
         element_sep, segment_sep = self._detect_delimiters(raw_content)
 
         # Parse segments
         segments = self._parse_segments(raw_content, element_sep, segment_sep)
+        if not any(len(segment) >= 3 and segment[0] == "ST" and segment[1] for segment in segments):
+            raise FileValidationError("EDI file must contain an X12 transaction header (ST segment)")
 
         # Detect transaction type
         transaction_type = self._detect_transaction_type(segments)
@@ -153,19 +157,7 @@ class EDIProcessor(BaseFileProcessor):
         self, content: str, element_sep: str, segment_sep: str,
     ) -> list[list[str]]:
         """Parse EDI content into segments (each segment is a list of elements)."""
-        # Remove line breaks
-        content = content.replace("\n", "").replace("\r", "")
-
-        raw_segments = content.split(segment_sep)
-        segments: list[list[str]] = []
-
-        for seg in raw_segments:
-            seg = seg.strip()
-            if seg:
-                elements = seg.split(element_sep)
-                segments.append(elements)
-
-        return segments
+        return split_x12_segments(content, element_sep, segment_sep)
 
     def _detect_transaction_type(self, segments: list[list[str]]) -> str:
         """Detect 837/835 transaction type from ST segment."""

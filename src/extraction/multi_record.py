@@ -118,6 +118,7 @@ class MultiRecordExtractor:
         max_fields_per_call: int = 10,
         enable_schema_decomposition: bool = True,
         enable_synthetic_examples: bool = False,
+        document_context: str = "",
     ) -> None:
         self._client = client or LMStudioClient()
         self._vlm_calls = 0
@@ -132,6 +133,7 @@ class MultiRecordExtractor:
         self._max_fields_per_call = max_fields_per_call
         self._enable_schema_decomposition = enable_schema_decomposition
         self._enable_synthetic_examples = enable_synthetic_examples
+        self._document_context = document_context
 
     def _build_grounding_system_prompt(self) -> str:
         """System-level grounding rules for all VLM calls.
@@ -145,6 +147,7 @@ class MultiRecordExtractor:
                 "- First describe what you see (layout, visual elements)\n"
                 "- Then identify patterns and repeating elements\n"
                 "- Finally classify/extract based on concrete visual evidence"
+                + (f"\n\n{self._document_context}" if self._document_context else "")
             ),
             include_forbidden=True,
             include_confidence_scale=False,
@@ -497,31 +500,30 @@ class MultiRecordExtractor:
         """
         logger.info("detecting_document_type")
 
-        prompt = """Analyze this document. Think step by step:
-1. Observe the overall layout, visual elements, and repeating patterns
-2. Identify main headers, field labels, and column headers
-3. Count distinct records and determine how they are separated
-4. Classify the document based on your observations
-
-Return JSON:
+        prompt = """Classify this document from its visible title, labels, and layout.
+Identify what each record represents, its identifier field, and how many records appear on this page.
+Return only a JSON object. Replace the example values with observations from this document:
 {
-  "document_type": "medical_superbill",
+  "document_type": "<observed document type>",
   "document_description": "Brief description",
-  "entity_type": "patient",
+  "entity_type": "<observed record type>",
   "entity_description": "What each record represents",
-  "primary_identifier_field": "patient_name",
-  "record_structure": "table",
-  "estimated_records_per_page": 5,
-  "confidence": 0.95
+  "primary_identifier_field": "<visible identifier field>",
+  "record_structure": "<observed layout>",
+  "estimated_records_per_page": 0,
+  "confidence": 0.0
 }
 
-IMPORTANT: Only report what you DIRECTLY SEE. Do not infer or assume."""
+Use "unknown" for text you cannot determine. Only report visible evidence."""
 
+        system_prompt = "Classify the visible document. Return one JSON object without commentary."
+        if self._document_context:
+            system_prompt += f"\n\n{self._document_context}"
         result = self._send_vision_json(
             image_data=page_data_uri,
             prompt=prompt,
-            system_prompt=self._build_grounding_system_prompt(),
-            max_tokens=800,
+            system_prompt=system_prompt,
+            max_tokens=1600,
         )
 
         logger.info(
@@ -553,44 +555,28 @@ IMPORTANT: Only report what you DIRECTLY SEE. Do not infer or assume."""
         """
         logger.info("generating_schema", document_type=document_type)
 
-        prompt = f"""Generate an extraction schema for this document. Think step by step:
-1. Inspect how {entity_type} records are organized (table, form, list)
-2. Identify every visible field label and its data type
-3. Determine formatting patterns (dates, currency, codes)
-4. Produce the schema
+        prompt = f"""Return only a JSON extraction schema for the visible fields on this page.
+Use schema_id "adaptive_{document_type}" and entity_type "{entity_type}".
+Return a fields array with one entry per distinct field in the records, and a numeric confidence from 0 to 1.
+Each entry must have field_name (snake_case), display_name (visible label), field_type (text, number, date,
+boolean, or list), description (brief), and required (boolean). Use the field labels as visual evidence.
+Omit document values and fields absent from the page."""
 
-Document Type: {document_type}
-Entity Type: {entity_type}
-
-Return JSON:
-{{
-  "schema_id": "adaptive_{document_type}",
-  "entity_type": "{entity_type}",
-  "fields": [
-    {{
-      "field_name": "field_name",
-      "display_name": "Field Name",
-      "field_type": "text|number|date|boolean|list",
-      "description": "What this field contains",
-      "required": true
-    }}
-  ],
-  "total_field_count": 10,
-  "confidence": 0.92
-}}
-
-CRITICAL: Include EVERY field visible in the records. Base schema ONLY on what you directly observe."""
+        system_prompt = "You generate JSON extraction schemas directly from document images. Output only JSON."
+        if self._document_context:
+            system_prompt += "\n" + self._document_context
 
         result = self._send_vision_json(
             image_data=page_data_uri,
             prompt=prompt,
-            system_prompt=self._build_grounding_system_prompt(),
+            system_prompt=system_prompt,
             max_tokens=3000,
         )
 
+        result["total_field_count"] = len(result.get("fields", []))
         logger.info(
             "schema_generated",
-            field_count=len(result.get("fields", [])),
+            field_count=result["total_field_count"],
         )
         return result
 
@@ -1423,6 +1409,7 @@ CRITICAL: Read the actual text in the image. Do not guess or infer."""
         pdf_path: str = "",
         start_page: int | None = None,
         end_page: int | None = None,
+        schema_override: dict[str, Any] | None = None,
     ) -> DocumentExtractionResult:
         """
         Extract all records from a multi-page document.
@@ -1467,7 +1454,9 @@ CRITICAL: Read the actual text in the image. Do not guess or infer."""
         document_type = doc_metadata.get("document_type", "unknown")
 
         # Stage 1: Generate adaptive schema from first page
-        schema = self.generate_schema(first_page_uri, document_type, entity_type)
+        schema = schema_override if schema_override is not None else self.generate_schema(
+            first_page_uri, document_type, entity_type
+        )
 
         # Stage 2: Process all pages
         all_records: list[ExtractedRecord] = []
