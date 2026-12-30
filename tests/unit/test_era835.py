@@ -57,3 +57,20 @@ def test_service_and_claim_adjustments_are_counted_once():
     assert evaluate_835(content)["outcome"] == "passed"
     duplicated = content.replace("SVC*HC:11111", "CAS*PR*1*30~\nSVC*HC:11111").replace("SE*7", "SE*8")
     assert evaluate_835(duplicated)["outcome"] == "needs_review"
+
+
+@pytest.mark.parametrize(
+    ("fixture", "outcome", "amounts", "expected_issues"),
+    [
+        ("reversal_and_correction", "needs_review", [("-120", None), ("130", "20")], {"reversal_or_negative_amount"}),
+        ("secondary_payment", "passed", [("20", "10")], set()),
+        ("provider_adjustments", "passed", [("120", "30")], set()),
+        ("missing_amounts", "needs_review", [("120", None)], {"reported_patient_share_missing"}),
+    ],
+)
+def test_realistic_remittance_fixtures(fixture, outcome, amounts, expected_issues):
+    report = evaluate_835((FIXTURES / f"{fixture}.835").read_text(encoding="utf-8"))
+    assert report["outcome"] == outcome
+    assert [(claim["paid"], claim["patient_share"]) for claim in report["claims"]] == amounts
+    issues = report["issues"] + [issue for claim in report["claims"] for issue in claim["issues"]]
+    assert {issue["code"] for issue in issues} == expected_issues

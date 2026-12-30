@@ -26,25 +26,67 @@ export type PreviewStyle = 'simple' | 'detailed' | 'summary' | 'technical';
 export interface EobOptions {
   fields: { id: string; label: string }[];
   presets: { id: string; label: string; fields: string[] }[];
+  code_references: { adjustments: string; remarks: string };
+}
+
+export interface EobInstructionPreview {
+  fields: string[];
+  unresolved: string[];
+}
+
+export interface EobEntry {
+  value: string;
+  source: string;
+  explanation?: string;
+  origin?: 'extracted' | 'calculated';
+  evidence?: {
+    raw: string;
+    page: number;
+    bbox: [number, number, number, number] | null;
+    method: string;
+    reliability: number | null;
+  }[];
+  validation_status?: 'review';
+}
+
+export interface EobServiceTable {
+  columns: { id: string; label: string }[];
+  rows: Record<string, EobEntry[]>[];
 }
 
 export interface EraIssue {
   code: string;
-  segment: number;
+  segment?: number;
+  page?: number;
   message: string;
+}
+
+export interface EobFinancialCheck {
+  rule: string;
+  status: 'passed' | 'failed' | 'incomplete';
+  actual: string | null;
+  expected: string | null;
+  discrepancy: string | null;
+  severity: 'critical' | 'warning' | 'info';
+  requires_review: boolean;
 }
 
 export interface EobClaim {
   number: number;
+  status_code: string;
+  status_label: string;
   outcome: 'passed' | 'needs_review';
   issues: EraIssue[];
   currency: { code: string | null; source: string | null } | null;
+  service_table: EobServiceTable | null;
+  financial_validation?: EobFinancialCheck[];
   fields: {
     id: string;
     label: string;
     section: 'claim' | 'payments' | 'services';
     hidden: boolean;
-    entries: { value: string; source: string }[];
+    missing_reason?: 'unreadable' | 'not_reported' | 'not_located_or_unreadable';
+    entries: EobEntry[];
   }[];
 }
 
@@ -55,6 +97,9 @@ export interface EobDraft {
   instructions_need_review: boolean;
   can_download: boolean;
   download_masks_identifiers: boolean;
+  source_kind?: 'scan';
+  draft_id?: string | null;
+  can_finalize?: boolean;
 }
 
 // Field Result

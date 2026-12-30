@@ -6,6 +6,7 @@
 export const dynamic = 'force-dynamic';
 
 import React, { useState, useCallback, useEffect, Suspense } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -217,6 +218,9 @@ function DocumentUploadPageBody() {
                     maxFiles={10}
                     disabled={isUploading || allQueued}
                   />
+                  <Link href="/era-eob" className="mt-3 inline-block text-sm text-primary-800 underline">
+                    Convert a remittance PDF or photo to an EOB
+                  </Link>
                 </CardContent>
               </Card>
             </motion.div>

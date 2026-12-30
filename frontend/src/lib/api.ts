@@ -2,6 +2,7 @@ import type {
   AsyncProcessResponse,
   DashboardMetrics,
   EobDraft,
+  EobInstructionPreview,
   EobOptions,
   ExportFormat,
   ExtractionMode,
@@ -289,9 +290,17 @@ export const healthApi = {
 
 export const eraEobApi = {
   options: () => requestJson<EobOptions>('/era-eob/options'),
+  interpret: (instructions: string) => requestJson<EobInstructionPreview>('/era-eob/interpret', {
+    method: 'POST', body: { instructions },
+  }),
   generate: (body: FormData) => requestJson<EobDraft>('/era-eob/draft', { method: 'POST', body }),
-  async download({ body, format, claimNumber }: { body: FormData; format: 'pdf' | 'html'; claimNumber: number }) {
-    const response = await requestResponse(`/era-eob/draft?download=${format}&claim_number=${claimNumber}`, { method: 'POST', body });
+  async download({ body, draftId, format, claimNumber }: {
+    body?: FormData; draftId?: string; format: 'pdf' | 'html'; claimNumber: number;
+  }) {
+    const query = `download=${format}&claim_number=${claimNumber}`;
+    const response = draftId
+      ? await requestResponse(`/era-eob/scans/${encodeURIComponent(draftId)}/download?${query}`)
+      : await requestResponse(`/era-eob/draft?${query}`, { method: 'POST', body });
     saveDownload(await response.blob(), `eob-draft-claim-${claimNumber}.${format}`);
   },
 };

@@ -17,14 +17,40 @@ ISSUE_LABELS = {
     "service_payments_differ_from_claim": "Service payments do not add up to the claim payment.",
     "service_charge_does_not_reconcile": "Service charges do not reconcile with payment and adjustments.",
     "reported_patient_share_missing": "The ERA does not report patient responsibility.",
+    "patient_share_reported_on_reversal": "The reversal reports a patient responsibility amount. Review the original and corrected claims.",
     "patient_share_differs_from_pr_adjustments": "Reported patient responsibility differs from the PR adjustments.",
     "invalid_or_repeated_currency": "The ERA has an invalid or repeated currency segment. Amounts are shown without a currency symbol.",
+    "patient_or_subscriber_correction_reported": "The payer reported corrected patient or subscriber information. Verify it before using this draft.",
+    "verify_scan_against_source": "Review extracted fields against the original scan. Amount checks only use the figures the scan reported.",
+    "scan_page_model_failed": "LM Studio could not reliably read this page. Review the source for omitted claims or fields.",
+    "scan_claim_without_context": "An extracted entry had no claim reference, patient name, or service details. Check the source page.",
+    "scan_claim_without_reference": "An entry had no verifiable claim reference. Check the source page before using the draft.",
+    "scan_page_ocr_failed": "The page could not be read. Check the source for omitted claims or fields.",
+    "scan_page_without_claims": "No claim boundary could be identified on this page.",
+    "ambiguous_scan_cells": "Some table cells had conflicting reads or column assignments.",
+    "conflicting_scan_totals": "The document shows different transaction totals on different pages.",
+    "conflicting_remittance_metadata": "Some remittance details differ between source pages. Review each claim in context.",
+    "scan_financial_review": "Some amount checks need review. Compare the figures against the source.",
+    "scan_transaction_financial_review": "The transaction totals need review before the remittance can be reconciled.",
+    "repeated_scan_claim_reference": "This claim reference appears more than once. Compare the source pages before using the separate drafts.",
+    "no_scan_claims_found": "No remittance claims could be read from the scan.",
+    "incomplete_scan_adjustment_code": "An adjustment code could not be read in full. Verify it against the scan.",
 }
 
 
 def issue_message(issue: dict[str, Any]) -> str:
-    code, segment = issue["code"], issue["segment"]
-    return f"{ISSUE_LABELS.get(code, code.replace('_', ' '))} (segment {segment})"
+    code = issue["code"]
+    if code == "unreadable_scan_amount":
+        label = f"Could not read the {issue['field']} as a monetary amount."
+    elif code == "missing_scan_amount":
+        label = f"The {issue['field']} was not found. Some amount checks could not run."
+    else:
+        label = ISSUE_LABELS.get(code, code.replace("_", " "))
+    if "page" in issue:
+        return f"{label} (page {issue['page']})"
+    if "segment" in issue:
+        return f"{label} (segment {issue['segment']})"
+    return label
 
 
 _DRAFT_CSS = """
@@ -45,7 +71,20 @@ tr { break-inside: avoid; page-break-inside: avoid; }
 .value { width: 48%; overflow-wrap: anywhere; }
 .source { width: 20%; overflow-wrap: anywhere; }
 td.source, .missing { color: #425671; font-size: 9pt; }
+.entry-note { color: #425671; font-size: 8pt; }
+.service-table td { padding: 4pt; }
+.scan { font-size: 8.5pt; line-height: 1.16; }
+.scan h2 { margin: 9pt 0 3pt; }
+.scan th, .scan td { padding: 2.5pt 5pt; }
+.scan .service-table { font-size: 8pt; }
+.scan .service-table .entry-note { font-size: 7pt; }
+.scan .missing-fields { color: #425671; margin-top: 8pt; }
 """
+
+def _entry_note(entry: dict[str, Any]) -> str:
+    note = entry.get("explanation") or ("Calculated from source amounts" if entry.get("origin") == "calculated" else "")
+    return f'<br><span class="entry-note">{escape(note)}</span>' if note else ""
+
 
 def _field_table(title: str, fields: list[dict[str, Any]]) -> str:
     if not fields:
@@ -53,16 +92,13 @@ def _field_table(title: str, fields: list[dict[str, Any]]) -> str:
     rows = []
     for field in fields:
         label = escape(field["label"])
-        if field["entries"]:
-            entries = [(entry["value"], entry["source"]) for entry in field["entries"]]
-        else:
-            missing = "Hidden by privacy settings" if field["hidden"] else "Field not found in the ERA"
-            entries = [(missing, "")]
-        for value, source in entries:
+        missing = "Hidden by privacy settings" if field["hidden"] else "Field not found in the ERA"
+        for entry in field["entries"] or [{"value": missing, "source": ""}]:
+            source = entry["source"]
             stripe = ' class="even"' if len(rows) % 2 else ""
             value_style = "value" if source else "value missing"
             rows.append(
-                f'<tr{stripe}><td class="field">{label}</td><td class="{value_style}">{escape(value)}</td>'
+                f'<tr{stripe}><td class="field">{label}</td><td class="{value_style}">{escape(entry["value"])}{_entry_note(entry)}</td>'
                 f'<td class="source">{escape(source)}</td></tr>'
             )
     return (f"<h2>{title}</h2><table><thead><tr>"
@@ -71,8 +107,36 @@ def _field_table(title: str, fields: list[dict[str, Any]]) -> str:
             f"<tbody>{''.join(rows)}</tbody></table>")
 
 
-def render_eob_html(claim: dict[str, Any], file_issues: list[dict[str, Any]], unresolved: bool) -> str:
+def _service_table(table: dict[str, Any], *, continued: bool = False) -> str:
+    columns = table["columns"]
+    header = "".join(f'<th scope="col">{escape(column["label"])}</th>' for column in columns)
+    missing = '<span class="missing">Field not found</span>'
+    rows = []
+    for index, service in enumerate(table["rows"]):
+        cells = []
+        for column in columns:
+            entries = service[column["id"]]
+            detail = "".join(
+                f'<p>{escape(entry["value"])}{_entry_note(entry)}'
+                + (f'<br><span class="entry-note">{escape(entry["source"])}</span>' if entry["source"] else "")
+                + "</p>"
+                for entry in entries
+            )
+            cells.append(f"<td>{detail or missing}</td>")
+        stripe = ' class="even"' if index % 2 else ""
+        rows.append(f"<tr{stripe}>{''.join(cells)}</tr>")
+    title = "Service lines continued" if continued else "Service lines"
+    return f'<h2>{title}</h2><table class="service-table"><thead><tr>{header}</tr></thead><tbody>{"".join(rows)}</tbody></table>'
+
+
+def render_eob_html(claim: dict[str, Any], file_issues: list[dict[str, Any]], unresolved: bool, *, paginate: bool = False) -> str:
     notes = [issue_message(issue) for issue in [*file_issues, *claim["issues"]]]
+    scanned = "financial_validation" in claim
+    failed = [check for check in claim.get("financial_validation", []) if check["status"] == "failed"]
+    notes.extend(f"{check['rule'].replace('_', ' ').capitalize()}. Reported {check['actual']}, expected {check['expected']}, "
+                 f"difference {check['discrepancy']}." for check in failed[:5])
+    if len(failed) > 5:
+        notes.append("Additional discrepancies appear in the review screen.")
     if unresolved:
         notes.append("Some field instructions could not be applied.")
     review = ""
@@ -82,6 +146,20 @@ def render_eob_html(claim: dict[str, Any], file_issues: list[dict[str, Any]], un
     status_style = "claim-status status-review" if notes else "claim-status"
     number = claim["number"]
     fields = claim["fields"]
+    service_table = claim.get("service_table")
+    if service_table:
+        tabulated_fields = {"adjustments", "service_dates", "allowed_amount"}
+        if any(column["id"] == "remarks" for column in service_table["columns"]):
+            tabulated_fields.add("remarks")
+        fields = [field for field in fields if field["id"] != "service_lines"
+                  and (field["id"] not in tabulated_fields or field["entries"])]
+    missing = ""
+    if scanned:
+        missing_labels = [escape(field["label"] + (" (unreadable)" if field.get("missing_reason") == "unreadable" else ""))
+                          for field in fields if not field["entries"] and not field["hidden"]]
+        fields = [field for field in fields if field["entries"] or field["hidden"]]
+        if missing_labels:
+            missing = '<p class="missing-fields">Fields not located or unreadable in the scan: ' + ", ".join(missing_labels) + ".</p>"
     currency = claim.get("currency")
     currency_label = ""
     if currency:
@@ -90,19 +168,29 @@ def render_eob_html(claim: dict[str, Any], file_issues: list[dict[str, Any]], un
         else:
             currency_label = " &nbsp;·&nbsp; Currency not confirmed"
     heading = _field_table("Patient and claim details", [field for field in fields if field["section"] == "claim"])
-    sections = (
-        _field_table("Payment summary", [field for field in fields if field["section"] == "payments"]),
-        _field_table("Services and adjustments", [field for field in fields if field["section"] == "services"]),
-    )
+    payment = _field_table("Payment summary", [field for field in fields if field["section"] == "payments"])
+    additional = _field_table("Adjustments and remarks" if service_table else "Services and adjustments",
+                              [field for field in fields if field["section"] == "services"])
+    tables = _service_table(service_table) if service_table else ""
+    if paginate and service_table and len(service_table["rows"]) > 7:
+        rows = service_table["rows"]
+        chunks = [rows[offset:offset + 7] for offset in range(0, len(rows), 7)]
+        if len(chunks[-1]) == 1:
+            chunks[-1].insert(0, chunks[-2].pop())
+        tables = "".join("<!-- eob-page -->" + _service_table({**service_table, "rows": chunk}, continued=index > 0)
+                         for index, chunk in enumerate(chunks))
+        sections = payment + additional + missing + tables
+    else:
+        sections = payment + tables + additional + missing
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>EOB draft - Claim {number}</title>
 <style>{_DRAFT_CSS}
 @media screen {{ body {{ max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }} }}
-</style></head><body>
+</style></head><body class="{'scan' if scanned else ''}">
 <h1>Explanation of benefits draft</h1><p class="draft">Draft only. Not a bill.</p>
 <p class="{status_style}"><strong>Claim {number}</strong> &nbsp;·&nbsp; {status}{currency_label}</p>
-{heading}{review}{''.join(sections)}</body></html>"""
+{heading}{review}{sections}</body></html>"""
 
 
 def render_eob_pdf(html: str, claim_number: int) -> bytes:
@@ -111,7 +199,14 @@ def render_eob_pdf(html: str, claim_number: int) -> bytes:
     output = BytesIO()
     writer = pymupdf.DocumentWriter(output)
     try:
-        pymupdf.Story(html=html).write(writer, lambda _index, _filled: (page, content, None))
+        if "<!-- eob-page -->" in html:
+            first, *continuations = html.removesuffix("</body></html>").split("<!-- eob-page -->")
+            head = first.split("</head>", 1)[0] + "</head><body class=\"scan\">"
+            sections = [first, *(head + section for section in continuations)]
+        else:
+            sections = [html.removesuffix("</body></html>")]
+        for section in sections:
+            pymupdf.Story(html=section + "</body></html>").write(writer, lambda _index, _filled: (page, content, None))
     finally:
         writer.close()
     with pymupdf.open(stream=output.getvalue(), filetype="pdf") as document:

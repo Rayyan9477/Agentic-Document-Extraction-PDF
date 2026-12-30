@@ -9,11 +9,12 @@ from fastapi.testclient import TestClient
 from src.api.routes.auth import get_rbac_manager
 from src.api.routes.era_eob import router
 from src.export.era_eob import render_eob_html, render_eob_pdf
-from src.pipeline.era_eob import build_eob_draft, select_fields
+from src.pipeline.era_eob import PRESETS, build_eob_draft, resolve_instructions, select_fields
 from src.security.rbac import Role, User
 
 
-PAID = (Path(__file__).resolve().parents[1] / "fixtures" / "era835" / "paid.835").read_text(encoding="utf-8")
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "era835"
+PAID = (FIXTURES / "paid.835").read_text(encoding="utf-8")
 
 
 def test_field_instructions_handle_phrases_and_exclusions():
@@ -24,6 +25,8 @@ def test_field_instructions_handle_phrases_and_exclusions():
     fields, unresolved = select_fields("instructions", "", [], "Show plan paid and appeal deadline.")
     assert fields == ["paid"]
     assert unresolved
+    assert resolve_instructions("Show plan paid and appeal deadline.") == (["paid"], ["appeal deadline"])
+    assert resolve_instructions("Appeal deadline") == ([], ["Appeal deadline"])
 
 
 def test_draft_uses_explicit_amounts_and_source_segments():
@@ -37,7 +40,7 @@ def test_draft_uses_explicit_amounts_and_source_segments():
     assert rows["allowed_amount"] == [{"value": "$150.00 · Service line 1", "source": "AMT02@9"}]
     assert rows["deductible"] == [{"value": "$30.00", "source": "CAS@8"}]
     assert rows["copay"] == []
-    assert rows["remarks"] == [{"value": "N115", "source": "LQ02@10"}]
+    assert rows["remarks"] == [{"value": "N115", "source": "LQ02@10", "explanation": "The decision used a Local Coverage Determination."}]
     assert build_eob_draft(PAID, ["allowed_amount"], hide_identifiers=False)["claims"][0]["fields"][0]["entries"] == []
 
 
@@ -79,6 +82,22 @@ def test_invalid_835_cannot_generate_a_draft_and_unbalanced_claim_is_flagged():
     assert review["claims"][0]["outcome"] == "needs_review"
 
 
+def test_subscriber_correction_flags_a_balanced_claim_without_exposing_the_identity():
+    submitted = PAID.replace("CAS*CO", "NM1*IL*1*ORIGINAL*EXAMPLE****MI*ORIGINAL-ID~\nCAS*CO").replace("SE*6", "SE*7")
+    assert build_eob_draft(submitted, ["paid"], hide_identifiers=True)["outcome"] == "passed"
+
+    corrected = submitted.replace("CAS*CO", "NM1*74*1*CORRECTED*EXAMPLE****C*CORRECTED-ID~\nCAS*CO").replace("SE*7", "SE*8")
+    result = build_eob_draft(corrected, ["paid", "patient_share"], hide_identifiers=True)
+    assert result["outcome"] == "needs_review"
+    claim = result["claims"][0]
+    assert claim["status_label"] == "Processed as primary"
+    assert claim["issues"] == [{"code": "patient_or_subscriber_correction_reported", "segment": 7}]
+    assert claim["fields"][0]["entries"][0]["value"] == "$120.00"
+    html = render_eob_html(claim, [], False)
+    assert "The payer reported corrected patient or subscriber information." in html
+    assert "CORRECTED-ID" not in html
+
+
 def test_reported_zero_is_distinct_from_a_missing_or_hidden_field():
     denied = PAID.replace("BPR*I*120", "BPR*I*0").replace("*1*200*120*30", "*4*200*0*0").replace(
         "CAS*CO*45*50~\nCAS*PR*1*30", "CAS*CO*96*200",
@@ -96,17 +115,54 @@ def test_pdf_tables_preserve_rows_across_pages():
     claim = {
         "number": 3,
         "issues": [],
-        "fields": [{"id": "service_lines", "label": "Service lines", "section": "services", "entries": entries}],
+        "fields": [],
+        "service_table": {
+            "columns": [{"id": "procedure", "label": "Procedure"}],
+            "rows": [{"procedure": [entry]} for entry in entries],
+        },
     }
     html = render_eob_html(claim, [], False)
     with pymupdf.open(stream=render_eob_pdf(html, 3), filetype="pdf") as document:
         pages = [page.get_text() for page in document]
     assert len(pages) > 1
-    assert "ERA source" in pages[0]
+    assert "Procedure" in pages[0]
     assert "Explanation of benefits - Claim 3" in pages[-1]
     assert all(f"Page {index} of {len(pages)}" in page for index, page in enumerate(pages, 1))
     extracted = "".join(pages)
     assert all(extracted.count(entry["value"]) == 1 for entry in entries)
+
+
+def test_secondary_draft_keeps_each_service_and_code_explanation_separate():
+    content = (FIXTURES / "secondary_payment.835").read_text(encoding="utf-8")
+    draft = build_eob_draft(content, PRESETS["standard"]["fields"], hide_identifiers=False)
+    assert draft["outcome"] == "passed"
+    claim = draft["claims"][0]
+    assert claim["status_label"] == "Processed as secondary"
+    first, second = claim["service_table"]["rows"]
+    assert first["procedure"][0]["value"] == "HC:99213"
+    assert first["date"][0]["value"] == "2025-12-29"
+    assert first["allowed"][0]["value"] == "$25.00"
+    assert first["adjustments"][0]["value"] == "OA-23 · $75.00"
+    assert "earlier payer" in first["adjustments"][0]["explanation"]
+    assert second["paid"][0]["value"] == "$0.00"
+    assert second["allowed"] == []
+    html = render_eob_html(claim, [], False)
+    assert '<th scope="col">Service date</th>' in html
+    assert "N130" in html and "benefit documents" in html
+
+    masked = build_eob_draft(content, PRESETS["standard"]["fields"], hide_identifiers=True)
+    assert "2025-12-29" not in render_eob_html(masked["claims"][0], [], False)
+    selected = build_eob_draft(content, ["service_lines"], hide_identifiers=False)
+    assert [column["id"] for column in selected["claims"][0]["service_table"]["columns"]] == ["procedure", "charges", "paid"]
+
+
+def test_unmapped_remark_preserves_the_actual_code_and_missing_amount():
+    content = (FIXTURES / "missing_amounts.835").read_text(encoding="utf-8")
+    claim = build_eob_draft(content, ["remarks", "patient_share"], hide_identifiers=False)["claims"][0]
+    remark, patient = (field["entries"] for field in claim["fields"])
+    assert remark[0]["value"] == "N999"
+    assert "Unmapped" in remark[0]["explanation"]
+    assert patient == []
 
 
 def test_signed_in_viewer_can_preview_own_upload_with_auth_middleware_disabled():
@@ -123,6 +179,10 @@ def test_signed_in_viewer_can_preview_own_upload_with_auth_middleware_disabled()
         assert client.get("/era-eob/options").status_code == 401
         assert client.post("/era-eob/draft", files={"file": ("synthetic.835", PAID)}).status_code == 401
         assert client.get("/era-eob/options", headers=headers).status_code == 200
+        interpretation = client.post(
+            "/era-eob/interpret", json={"instructions": "Show plan paid and appeal deadline."}, headers=headers,
+        )
+        assert interpretation.json() == {"fields": ["paid"], "unresolved": ["appeal deadline"]}
         response = client.post(
             "/era-eob/draft",
             files={"file": ("synthetic.835", PAID)},

@@ -1,19 +1,107 @@
 """Generate reviewable EOB drafts without adding ERA uploads to document history."""
 
+import json
 from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from starlette.concurrency import run_in_threadpool
 
 from src.api.routes.auth import UserResponse, get_current_user
 from src.export.era_eob import issue_message, render_eob_html, render_eob_pdf
 from src.pipeline.document_job import protect_document
-from src.pipeline.era_eob import FIELDS, PRESETS, build_eob_draft, select_fields
+from src.pipeline.era_codes import ADJUSTMENT_CODES_URL, REMARK_CODES_URL
+from src.pipeline.era_eob import (
+    FIELDS,
+    PRESETS,
+    SCAN_STANDARD_FIELDS,
+    build_eob_draft,
+    project_eob_draft,
+    resolve_instructions,
+    select_fields,
+)
+from src.pipeline.era_scan import (
+    MAX_SCAN_BYTES,
+    ScanInputError,
+    ScanModelError,
+    evaluate_remittance_scan,
+    is_scan_upload,
+)
+from src.queue.celery_app import celery_app
 from src.security.rbac import Permission
 
 
 router = APIRouter()
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+_SCAN_DRAFT_SECONDS = 30 * 60
+_SCAN_PREFIX = "era-eob:scan:"
+
+
+def _privacy(user: UserResponse) -> tuple[bool, bool]:
+    permissions = user.permissions
+    hidden = protect_document(False, None) or Permission.PHI_VIEW.value not in permissions
+    download_hidden = hidden or not {Permission.DOCUMENT_EXPORT.value, Permission.PHI_EXPORT.value}.issubset(permissions)
+    return hidden, download_hidden
+
+
+def _download_draft(result: dict, unresolved: bool, download: Literal["pdf", "html"], claim_number: int) -> Response:
+    if result["outcome"] == "invalid" or not result["claims"]:
+        raise HTTPException(status_code=422, detail="The ERA did not produce a draft to download.")
+    if claim_number > len(result["claims"]):
+        raise HTTPException(status_code=404, detail="The selected claim was not found in the ERA.")
+    html = render_eob_html(result["claims"][claim_number - 1], result["issues"], unresolved, paginate=download == "pdf")
+    return Response(
+        render_eob_pdf(html, claim_number) if download == "pdf" else html,
+        media_type="application/pdf" if download == "pdf" else "text/html",
+        headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="eob-draft-claim-{claim_number}.{download}"'},
+    )
+
+
+def _scan_draft(raw: bytes, filename: str | None, selected: list[str], user: UserResponse, unresolved: bool) -> dict:
+    try:
+        report = evaluate_remittance_scan(raw, filename)
+    except ScanInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except ScanModelError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    hidden, download_hidden = _privacy(user)
+    result = project_eob_draft(report, selected, hide_identifiers=hidden)
+    draft_id = None
+    if result["claims"]:
+        # The short-lived snapshot contains only projected fields, never the upload or raw model response.
+        masked = result if hidden else project_eob_draft(report, selected, hide_identifiers=True)
+        draft = {"owner": user.user_id, "masked": masked, "unresolved": unresolved}
+        if not download_hidden:
+            draft["full"] = result
+        candidate = uuid4().hex
+        try:
+            celery_app.backend.client.set(_SCAN_PREFIX + candidate, json.dumps(draft), ex=_SCAN_DRAFT_SECONDS)
+            draft_id = candidate
+        except RedisError:
+            pass
+    return {**result, "draft_id": draft_id, "source_kind": "scan", "can_download": draft_id is not None,
+            "download_masks_identifiers": download_hidden}
+
+
+@router.get("/era-eob/scans/{draft_id}/download")
+def download_scan_draft(
+    draft_id: UUID,
+    user: Annotated[UserResponse, Depends(get_current_user)],
+    download: Literal["pdf", "html"] = "pdf",
+    claim_number: Annotated[int, Query(ge=1)] = 1,
+) -> Response:
+    try:
+        stored = celery_app.backend.client.get(_SCAN_PREFIX + draft_id.hex)
+    except RedisError:
+        raise HTTPException(status_code=503, detail="Scan downloads are temporarily unavailable.") from None
+    draft = json.loads(stored) if stored else None
+    if not draft or draft["owner"] != user.user_id:
+        raise HTTPException(status_code=404, detail="Scan draft unavailable. Generate the draft again to download it.")
+    _, download_hidden = _privacy(user)
+    result = draft["masked"] if download_hidden else draft.get("full", draft["masked"])
+    return _download_draft(result, draft["unresolved"], download, claim_number)
 
 
 @router.get("/era-eob/options", dependencies=[Depends(get_current_user)])
@@ -21,7 +109,19 @@ def eob_options() -> dict:
     return {
         "fields": [{"id": key, "label": label} for key, (label, _) in FIELDS.items()],
         "presets": [{"id": key, **preset} for key, preset in PRESETS.items()],
+        "code_references": {"adjustments": ADJUSTMENT_CODES_URL, "remarks": REMARK_CODES_URL},
     }
+
+
+class EobInstructions(BaseModel):
+    instructions: str = Field(min_length=1, max_length=1200)
+
+
+@router.post("/era-eob/interpret", dependencies=[Depends(get_current_user)])
+def interpret_eob_instructions(request: EobInstructions, response: Response) -> dict:
+    fields, unresolved = resolve_instructions(request.instructions)
+    response.headers["Cache-Control"] = "no-store"
+    return {"fields": fields, "unresolved": unresolved}
 
 
 @router.post("/era-eob/draft", response_model=None)
@@ -37,39 +137,40 @@ async def generate_eob_draft(
     download: Literal["pdf", "html"] | None = None,
     claim_number: Annotated[int, Query(ge=1)] = 1,
 ) -> dict | Response:
-    permissions = user.permissions
-    hidden = protect_document(False, None) or Permission.PHI_VIEW.value not in permissions
-    download_hidden = hidden or not {Permission.DOCUMENT_EXPORT.value, Permission.PHI_EXPORT.value}.issubset(permissions)
+    hidden, download_hidden = _privacy(user)
 
     try:
         selected, unresolved = select_fields(mode, preset, fields or [], instructions)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
-    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="ERA files must be 2 MB or smaller.")
-    raw = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="ERA files must be 2 MB or smaller.")
-    try:
-        content = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise HTTPException(status_code=422, detail="Upload an X12 835 in ASCII or UTF-8 encoding.") from None
+    prefix = await file.read(12)
+    scan = is_scan_upload(file.filename, prefix)
+    limit = MAX_SCAN_BYTES if scan else MAX_UPLOAD_BYTES
+    size_label = "Scans must be 20 MB or smaller." if scan else "X12 835 files must be 2 MB or smaller."
+    if file.size is not None and file.size > limit:
+        raise HTTPException(status_code=413, detail=size_label)
+    raw = prefix + await file.read(limit + 1 - len(prefix))
+    if len(raw) > limit:
+        raise HTTPException(status_code=413, detail=size_label)
 
-    result = await run_in_threadpool(
-        build_eob_draft, content, selected, hide_identifiers=download_hidden if download else hidden,
-    )
-    if download is not None:
-        if result["outcome"] == "invalid" or not result["claims"]:
-            raise HTTPException(status_code=422, detail="The ERA did not produce a draft to download.")
-        if claim_number > len(result["claims"]):
-            raise HTTPException(status_code=404, detail="The selected claim was not found in the ERA.")
-        html = render_eob_html(result["claims"][claim_number - 1], result["issues"], unresolved)
-        return Response(
-            await run_in_threadpool(render_eob_pdf, html, claim_number) if download == "pdf" else html,
-            media_type="application/pdf" if download == "pdf" else "text/html",
-            headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="eob-draft-claim-{claim_number}.{download}"'},
+    if scan:
+        if download is not None:
+            raise HTTPException(status_code=422, detail="Generate a scan draft before downloading it.")
+        if mode == "preset" and preset == "standard":
+            selected.extend(SCAN_STANDARD_FIELDS)
+        result = await run_in_threadpool(_scan_draft, raw, file.filename, selected, user, unresolved)
+    else:
+        try:
+            content = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise HTTPException(status_code=422, detail="Upload an X12 835, PDF, or supported image.") from None
+        result = await run_in_threadpool(
+            build_eob_draft, content, selected, hide_identifiers=download_hidden if download else hidden,
         )
+        if download is not None:
+            return await run_in_threadpool(_download_draft, result, unresolved, download, claim_number)
+        result.update(can_download=bool(result["claims"]), download_masks_identifiers=download_hidden)
 
     for item in [result, *result["claims"]]:
         for issue in item["issues"]:
@@ -78,6 +179,4 @@ async def generate_eob_draft(
     return {
         **result,
         "instructions_need_review": unresolved,
-        "can_download": bool(result["claims"]),
-        "download_masks_identifiers": download_hidden,
     }

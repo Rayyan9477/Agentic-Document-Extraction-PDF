@@ -60,6 +60,7 @@ dependencies = [
     "PyMuPDF>=1.25.0",
     "Pillow>=11.0.0",
     "opencv-python>=4.10.0",
+    "rapidocr-onnxruntime==1.4.4; python_version < '3.13'",
     "numpy>=1.26.0",
     "scikit-learn>=1.4.0",
     # Imported by src/preprocessing/docx_processor.py and dicom_processor.py.

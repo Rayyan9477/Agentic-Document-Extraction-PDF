@@ -72,6 +72,9 @@ data/pdf/*.pdf
 # Locally added demo PDFs
 data/demo/*.pdf
 
+# Local testing datasets and generated test outputs
+data/Testing/
+
 # LangGraph durable checkpoints (may contain in-flight PHI)
 .extraction_checkpoints/
 

@@ -21,6 +21,7 @@ export const metadata: Metadata = {
     template: `%s · ${BRANDING.productName}`,
   },
   description: BRANDING.metaDescription,
+  icons: { icon: { url: '/veridoc-tab.ico', type: 'image/x-icon' } },
   keywords: [
     'document extraction',
     'AI',

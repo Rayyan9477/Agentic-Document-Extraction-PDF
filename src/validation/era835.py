@@ -1,6 +1,7 @@
 """Deterministic checks for a draft EOB derived from an X12 835."""
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -35,8 +36,10 @@ class _Amounts:
 @dataclass
 class _Claim(_Amounts):
     reference: str = ""
+    payer_reference: str = ""
     status_code: str = ""
     patient: Decimal | None = None
+    correction_segment: int | None = None
     lines: list[_Amounts] = field(default_factory=list)
     invalid: list[dict[str, Any]] = field(default_factory=list)
 
@@ -61,6 +64,8 @@ def _check_claim(claim: _Claim, include_eob_details: bool) -> dict[str, Any]:
     patient_adjustments = sum((level.adjustment_total("PR") for level in levels), Decimal(0))
     if claim.status_code == "22" or any(level.charge < 0 or level.paid < 0 for level in levels):
         review.append(_issue("reversal_or_negative_amount", claim.segment))
+    if claim.correction_segment is not None:
+        review.append(_issue("patient_or_subscriber_correction_reported", claim.correction_segment))
     if any(group not in {"CO", "CR", "OA", "PI", "PR"} for level in levels for group, *_ in level.adjustments):
         review.append(_issue("unknown_adjustment_group", claim.segment))
     if claim.charge != claim.paid + all_adjustments:
@@ -70,9 +75,12 @@ def _check_claim(claim: _Claim, include_eob_details: bool) -> dict[str, Any]:
     for line in claim.lines:
         if line.charge != line.paid + line.adjustment_total():
             review.append(_issue("service_charge_does_not_reconcile", line.segment))
-    if claim.patient is None:
+    if claim.status_code == "22":
+        if claim.patient is not None:
+            review.append(_issue("patient_share_reported_on_reversal", claim.segment))
+    elif claim.patient is None and patient_adjustments != 0:
         review.append(_issue("reported_patient_share_missing", claim.segment))
-    elif claim.patient != patient_adjustments:
+    elif claim.patient is not None and claim.patient != patient_adjustments:
         review.append(_issue("patient_share_differs_from_pr_adjustments", claim.segment))
     outcome = "invalid" if claim.invalid else "needs_review" if review else "passed"
     report = {
@@ -99,6 +107,22 @@ def _check_claim(claim: _Claim, include_eob_details: bool) -> dict[str, Any]:
     return report
 
 
+def _has_repeated_claim_reference(claims: list[_Claim]) -> bool:
+    by_reference: dict[str, list[_Claim]] = defaultdict(list)
+    for claim in claims:
+        by_reference[claim.reference].append(claim)
+    for matching in by_reference.values():
+        if len(matching) == 1:
+            continue
+        if len(matching) == 2:
+            reversal, correction = matching
+            if (reversal.status_code == "22" and correction.status_code != "22"
+                    and reversal.payer_reference and reversal.payer_reference == correction.payer_reference):
+                continue
+        return True
+    return False
+
+
 def _reported_adjustments(level: _Amounts) -> list[dict[str, str]]:
     return [
         {"group": group, "reason": reason, "amount": str(amount), "source": f"CAS@{position}"}
@@ -112,7 +136,7 @@ def _capture_eob_field(level: _Amounts, segment: list[str], position: int) -> No
         name = " ".join(value for value in elements[3:5] + elements[2:3] if value)
         if name:
             level.details["patient_name"] = (name, f"NM103-05@{position}")
-    elif tag == "DTM" and len(elements) >= 2 and elements[0] in {"232", "233", "472"}:
+    elif tag == "DTM" and len(elements) >= 2 and elements[0] in {"150", "151", "232", "233", "472"}:
         if re.fullmatch(r"[0-9]{8}", elements[1]):
             try:
                 day = date.fromisoformat(elements[1]).isoformat()
@@ -170,8 +194,7 @@ def evaluate_835(content: str, *, include_eob_details: bool = False) -> dict[str
                 if include_eob_details:
                     for item in transaction_claims:
                         item.details["currency"] = currency
-                references = [item.reference for item in transaction_claims]
-                if len(references) != len(set(references)):
+                if _has_repeated_claim_reference(transaction_claims):
                     review.append(_issue("repeated_claim_reference", position))
                 paid = sum((item.paid for item in transaction_claims), Decimal(0))
                 if payment is None or payment != paid - provider_adjustments:
@@ -195,6 +218,10 @@ def evaluate_835(content: str, *, include_eob_details: bool = False) -> dict[str
             elif include_eob_details and tag == "N1" and claim is None and len(segment) >= 3:
                 if segment[1] in {"PR", "PE"} and segment[2]:
                     parties.setdefault({"PR": "payer", "PE": "payee"}[segment[1]], (segment[2], f"N102@{position}"))
+            elif tag == "LX":
+                claim = level = None
+            elif tag == "NM1" and claim is not None and level is claim and segment[1:2] == ["74"]:
+                claim.correction_segment = claim.correction_segment or position
             elif tag == "CLP":
                 claim = level = None
                 try:
@@ -202,6 +229,7 @@ def evaluate_835(content: str, *, include_eob_details: bool = False) -> dict[str
                         raise ValueError("Missing claim reference or status.")
                     claim = _Claim(
                         position, _money(segment[3]), _money(segment[4]), reference=segment[1],
+                        payer_reference=segment[7] if len(segment) > 7 else "",
                         status_code=segment[2], patient=_money(segment[5]) if segment[5:6] and segment[5] else None,
                     )
                     claims.append(claim)
@@ -210,8 +238,8 @@ def evaluate_835(content: str, *, include_eob_details: bool = False) -> dict[str
                         claim.details.update(parties)
                         claim.details["reference"] = (claim.reference, f"CLP01@{position}")
                         claim.details["claim_status"] = (claim.status_code, f"CLP02@{position}")
-                        if segment[7:8] and segment[7]:
-                            claim.details["payer_claim_reference"] = (segment[7], f"CLP07@{position}")
+                        if claim.payer_reference:
+                            claim.details["payer_claim_reference"] = (claim.payer_reference, f"CLP07@{position}")
                 except (ValueError, IndexError):
                     issues.append(_issue("invalid_claim_amount_or_structure", position))
             elif tag in {"BPR", "PLB"}:
