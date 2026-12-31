@@ -294,10 +294,10 @@ export const eraEobApi = {
     method: 'POST', body: { instructions },
   }),
   generate: (body: FormData) => requestJson<EobDraft>('/era-eob/draft', { method: 'POST', body }),
-  async download({ body, draftId, format, claimNumber }: {
-    body?: FormData; draftId?: string; format: 'pdf' | 'html'; claimNumber: number;
+  async download({ body, draftId, format, claimNumber, maskPhi }: {
+    body?: FormData; draftId?: string; format: 'pdf' | 'html'; claimNumber: number; maskPhi: boolean;
   }) {
-    const query = `download=${format}&claim_number=${claimNumber}`;
+    const query = `download=${format}&claim_number=${claimNumber}&mask_phi=${maskPhi}`;
     const response = draftId
       ? await requestResponse(`/era-eob/scans/${encodeURIComponent(draftId)}/download?${query}`)
       : await requestResponse(`/era-eob/draft?${query}`, { method: 'POST', body });

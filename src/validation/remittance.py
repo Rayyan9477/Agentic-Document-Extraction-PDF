@@ -26,6 +26,10 @@ class Evidence:
     def source(self) -> str:
         return f"Page {self.page}"
 
+    @property
+    def origin(self) -> str:
+        return "recovered" if self.method == "ocr_second_pass" else "extracted"
+
     def public(self) -> dict[str, Any]:
         return {"raw": self.raw_text or self.text, "page": self.page, "bbox": self.original_box or self.box, "method": self.method,
                 "reliability": self.reliability, "coordinate_space": "pdf_points" if self.method == "pdf_text" else "raster_pixels"}
@@ -38,13 +42,16 @@ class Amount:
     calculated: bool = False
 
     def public(self) -> dict[str, Any]:
-        return {"value": str(self.value), "origin": "calculated" if self.calculated else "extracted",
+        return {"value": str(self.value), "origin": "calculated" if self.calculated else self.evidence[0].origin,
                 "evidence": [item.public() for item in self.evidence]}
 
 
 def read_amount(evidence: Evidence) -> Amount | None:
     """Require a visible decimal separator and exact cents for scanned amounts."""
     raw = evidence.text.strip().replace("\u2212", "-")
+    if evidence.method.startswith("ocr") and raw.endswith(".") and raw.count(".") == 2:
+        # Ignore a trailing scan speck only if the remaining value has exact printed cents.
+        raw = raw[:-1]
     negative = raw.startswith("(") and raw.endswith(")")
     if negative:
         raw = raw[1:-1].strip()
@@ -83,6 +90,29 @@ def _has_financial_exception(claim: dict[str, Any]) -> bool:
     return bool(status and (_EXCEPTION_STATUS.search(status.text) or status.text in {"2", "3", "20", "21", "22"})) or any(
         amount.value < 0 for item in levels for amount in item["amounts"].values()
     ) or any(code in {"CO-23", "PR-23"} or code.startswith(("CR-", "OA-", "PI-")) for item in levels for code in item["codes"])
+
+
+def recover_claim_subtotal(claims: list[dict[str, Any]], reported: dict[str, Amount], field: str, *, complete: bool) -> None:
+    """Recover a printed subtotal using direct itemized amounts and a separate printed transaction total."""
+    if field not in {"charges", "allowed_amount"}:
+        raise ValueError("Only billed and allowed subtotals support this recovery.")
+    transaction = reported.get(field)
+    if not complete or transaction is None or transaction.calculated:
+        return
+    if any(claim["problem_cells"] or field in claim.get("reread_conflicts", ()) or _has_financial_exception(claim)
+           or (field == "allowed_amount" and claim["codes"]) for claim in claims):
+        return
+    missing = [claim for claim in claims if field not in claim["amounts"]]
+    if len(missing) != 1 or field not in missing[0].get("raw_amounts", {}):
+        return
+    claim = missing[0]
+    amounts = [line["amounts"].get(field) for line in claim["lines"]]
+    other = [item["amounts"][field] for item in claims if item is not claim]
+    if any(amount is None or amount.calculated for amount in [*amounts, *other]):
+        return
+    subtotal, aggregate = _sum_amounts(amounts), _sum_amounts([*amounts, *other])
+    if subtotal is not None and aggregate is not None and aggregate.value == transaction.value:
+        claim["amounts"][field] = Amount(subtotal.value, (*subtotal.evidence, *transaction.evidence), calculated=True)
 
 
 def classify_patient_costs(claim: dict[str, Any]) -> dict[str, Amount]:

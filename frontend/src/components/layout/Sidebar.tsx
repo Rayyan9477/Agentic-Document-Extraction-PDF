@@ -203,12 +203,12 @@ const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Collapse Toggle (Desktop) */}
       {onToggleCollapse && (
-        <div className="hidden lg:block p-4 border-t border-surface-100">
+        <div className="hidden lg:flex h-[52px] items-center px-4 border-t border-surface-100">
           <Button
             variant="ghost"
             size="sm"
             onClick={onToggleCollapse}
-            className="w-full justify-center"
+            className="w-full h-8 justify-center"
           >
             <ChevronLeft
               className={cn(
@@ -255,7 +255,8 @@ const Sidebar: React.FC<SidebarProps> = ({
       {/* Desktop Sidebar */}
       <aside
         className={cn(
-          'hidden lg:flex flex-col bg-surface dark:bg-surface-raised border-r border-surface-200',
+          'hidden lg:flex flex-col h-screen sticky top-0 shrink-0',
+          'bg-surface dark:bg-surface-raised border-r border-surface-200',
           'transition-all duration-300',
           isCollapsed ? 'w-20' : 'w-72'
         )}

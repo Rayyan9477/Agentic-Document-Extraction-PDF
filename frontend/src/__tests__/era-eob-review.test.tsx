@@ -48,7 +48,7 @@ describe('ERA draft review', () => {
     vi.mocked(eraEobApi.interpret).mockResolvedValue({ fields: ['paid'], unresolved: ['appeal deadline'] });
     vi.mocked(eraEobApi.generate).mockResolvedValue({
       claims: [claim(1, 'passed', '1')], outcome: 'passed', issues: [], instructions_need_review: false,
-      can_download: true, download_masks_identifiers: true,
+      can_download: true, download_masks_identifiers: true, download_masking_requirement: 'export_permissions',
     });
     render(<QueryClientProvider client={new QueryClient()}><EraEobPage /></QueryClientProvider>);
     await screen.findByLabelText('Layout');
@@ -69,6 +69,10 @@ describe('ERA draft review', () => {
     expect(body.has('instructions')).toBe(false);
 
     expect(await screen.findByRole('button', { name: 'Download PDF' })).toBeInTheDocument();
+    const mask = screen.getByRole('switch', { name: 'Mask PHI in downloads' });
+    expect(mask).toBeChecked();
+    expect(mask).toBeDisabled();
+    expect(mask).toHaveAccessibleDescription('Your account needs document export and PHI export permissions to turn off masking.');
     fireEvent.click(screen.getByRole('button', { name: 'Denied (0)' }));
     expect(screen.getByText('No claims match this filter.')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Explanation of benefits draft' })).not.toBeInTheDocument();
@@ -96,5 +100,36 @@ describe('ERA draft review', () => {
     expect(screen.getByText(longName)).toHaveAttribute('title', longName);
     expect(screen.getByText('Local OCR and claim checks. LM Studio reviews unclear cells.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Generate draft' })).toBeEnabled();
+  });
+
+  it.each([
+    ['example.835', undefined], ['example.pdf', 'saved-scan'],
+  ])('uses the masking selection for %s downloads', async (filename, draftId) => {
+    vi.mocked(eraEobApi.options).mockResolvedValue({
+      presets: [{ id: 'standard', label: 'Standard draft', fields: ['paid'] }],
+      fields: [{ id: 'paid', label: 'Plan paid' }],
+      code_references: { adjustments: '', remarks: '' },
+    });
+    const generateDraft = vi.mocked(eraEobApi.generate).mockClear().mockResolvedValue({
+      claims: [claim(1, 'passed', '1')], outcome: 'passed', issues: [], instructions_need_review: false,
+      can_download: true, download_masks_identifiers: false, ...(draftId && { source_kind: 'scan' as const, draft_id: draftId }),
+    });
+    const download = vi.mocked(eraEobApi.download).mockClear().mockResolvedValue(undefined);
+    render(<QueryClientProvider client={new QueryClient()}><EraEobPage /></QueryClientProvider>);
+    await screen.findByLabelText('Layout');
+    await userEvent.upload(screen.getByLabelText('ERA file'), new File(['synthetic'], filename));
+    fireEvent.submit(screen.getByRole<HTMLButtonElement>('button', { name: 'Generate draft' }).form!);
+
+    const mask = await screen.findByRole('switch', { name: 'Mask PHI in downloads' });
+    const source = draftId ? { draftId } : { body: expect.any(FormData) };
+    expect(mask).toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(download.mock.lastCall?.[0]).toEqual({ ...source, format: 'pdf', claimNumber: 1, maskPhi: true }));
+    await waitFor(() => expect(mask).toBeEnabled());
+    await userEvent.click(mask);
+    expect(mask).not.toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Download HTML' }));
+    await waitFor(() => expect(download.mock.lastCall?.[0]).toEqual({ ...source, format: 'html', claimNumber: 1, maskPhi: false }));
+    expect(generateDraft).toHaveBeenCalledTimes(1);
   });
 });

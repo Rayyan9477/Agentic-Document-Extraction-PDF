@@ -111,6 +111,165 @@
 }
 
 @layer utilities {
+  /* Dark-mode surface overrides for legacy Tailwind ramp classes.
+     Semantic aliases already switch via CSS variables; these overrides
+     cover older components that still use bg-surface-50/100/200/300. */
+  .dark .bg-surface-50 {
+    background-color: rgb(var(--bg-canvas-rgb));
+  }
+  .dark .bg-surface-100 {
+    background-color: rgb(var(--bg-surface-rgb));
+  }
+  .dark .bg-surface-200 {
+    background-color: rgb(var(--bg-surface-raised-rgb));
+  }
+  .dark .bg-surface-300 {
+    background-color: rgb(82 82 91);
+  }
+
+  .dark .border-surface-100 {
+    border-color: rgb(63 63 70);
+  }
+  .dark .border-surface-200 {
+    border-color: rgb(var(--border-default-rgb));
+  }
+  .dark .border-surface-300 {
+    border-color: rgb(var(--border-strong-rgb));
+  }
+
+  /* Legacy text-surface-* classes are also used as text colors.
+     Keep their light-mode values unchanged and provide contrast-safe
+     dark-mode values. */
+  .dark .text-surface-900 {
+    color: rgb(244 244 245);
+  }
+  .dark .text-surface-800 {
+    color: rgb(228 228 231);
+  }
+  .dark .text-surface-700 {
+    color: rgb(212 212 216);
+  }
+  .dark .text-surface-600 {
+    color: rgb(161 161 170);
+  }
+  .dark .text-surface-500,
+  .dark .text-surface-400 {
+    color: rgb(161 161 170);
+  }
+  .dark .text-surface-300 {
+    color: rgb(113 113 122);
+  }
+
+  /* Exact bg-white is used for app cards, inputs, and panels.
+     Alpha variants such as bg-white/10 and bg-white/95 remain white
+     so decorative overlays and login cards keep their intended look. */
+  html.dark .bg-white {
+    background-color: rgb(var(--bg-surface-rgb)) !important;
+  }
+
+  /* Contrast-safe accent text on dark canvas/surfaces. */
+  .dark .text-primary-800,
+  .dark .text-primary-700 {
+    color: rgb(147 197 253);
+  }
+  .dark .text-primary-600,
+  .dark .text-primary-500 {
+    color: rgb(96 165 250);
+  }
+  .dark .text-success-dark,
+  .dark .text-success-700,
+  .dark .text-success-600,
+  .dark .text-success-500,
+  .dark .text-accent-700,
+  .dark .text-accent-800 {
+    color: rgb(134 239 172);
+  }
+  .dark .text-error-dark,
+  .dark .text-error-700,
+  .dark .text-error-600,
+  .dark .text-error-500 {
+    color: rgb(252 165 165);
+  }
+  .dark .text-warning-dark,
+  .dark .text-warning-700,
+  .dark .text-warning-600,
+  .dark .text-warning-500 {
+    color: rgb(253 230 138);
+  }
+  .dark .text-info-dark,
+  .dark .text-info-700,
+  .dark .text-info-600,
+  .dark .text-info-500 {
+    color: rgb(147 197 253);
+  }
+
+  /* Soft accent backgrounds used by badges, selected rows, and hover states. */
+  .dark .bg-primary-50 {
+    background-color: rgb(23 37 84);
+  }
+  .dark .bg-primary-100 {
+    background-color: rgb(30 58 138);
+  }
+  .dark .bg-accent-50 {
+    background-color: rgb(20 83 45);
+  }
+  .dark .bg-accent-100 {
+    background-color: rgb(22 101 52);
+  }
+  .dark .bg-error-light {
+    background-color: rgb(69 10 10);
+  }
+  .dark .bg-success-light {
+    background-color: rgb(20 83 45);
+  }
+  .dark .bg-warning-light {
+    background-color: rgb(69 26 3);
+  }
+  .dark .bg-info-light {
+    background-color: rgb(23 37 84);
+  }
+
+  /* Fixed light accent ramps used by status cards and badges. */
+  html.dark .bg-success-50 {
+    background-color: rgb(20 83 45) !important;
+  }
+  html.dark .bg-success-100 {
+    background-color: rgb(22 101 52) !important;
+  }
+  html.dark .bg-warning-50 {
+    background-color: rgb(69 26 3) !important;
+  }
+  html.dark .bg-warning-100 {
+    background-color: rgb(120 53 15) !important;
+  }
+  html.dark .bg-error-50 {
+    background-color: rgb(69 10 10) !important;
+  }
+  html.dark .bg-error-100 {
+    background-color: rgb(127 29 29) !important;
+  }
+  html.dark .bg-info-50 {
+    background-color: rgb(23 37 84) !important;
+  }
+  html.dark .bg-info-100 {
+    background-color: rgb(30 58 138) !important;
+  }
+
+  html.dark .border-success-200 {
+    border-color: rgb(22 101 52) !important;
+  }
+  html.dark .border-warning-200 {
+    border-color: rgb(146 64 14) !important;
+  }
+  html.dark .border-error-200 {
+    border-color: rgb(153 27 27) !important;
+  }
+  html.dark .border-info-200 {
+    border-color: rgb(29 78 216) !important;
+  }
+}
+
+@layer utilities {
   /* V3 Phase 8 — explicit `.focus-ring` utility for components that
      need to opt into the canonical ring without relying on the
      :focus-visible global (e.g. focus-trap testers, custom buttons). */

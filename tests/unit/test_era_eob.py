@@ -1,20 +1,62 @@
+import hashlib
+import json
 from pathlib import Path
 from unicodedata import normalize
 from unittest.mock import Mock, patch
 
 import pymupdf
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.api.routes.auth import get_rbac_manager
+from src.api.routes.auth import UserResponse, get_current_user, get_rbac_manager
 from src.api.routes.era_eob import router
 from src.export.era_eob import render_eob_html, render_eob_pdf
+from src.export.era_testing import testing_root as resolve_testing_root
 from src.pipeline.era_eob import PRESETS, build_eob_draft, resolve_instructions, select_fields
 from src.security.rbac import Role, User
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "era835"
 PAID = (FIXTURES / "paid.835").read_text(encoding="utf-8")
+
+
+def test_testing_export_is_opt_in_and_saves_all_claims_without_identifiers(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.export.era_testing.APPROVED_ROOT", tmp_path.resolve())
+    monkeypatch.delenv("ERA_TESTING_ROOT", raising=False)
+    monkeypatch.delenv("ERA_TESTING_EXPORT", raising=False)
+    monkeypatch.setattr("src.api.routes.era_eob.protect_document", lambda *_: False)
+    with pytest.raises(ValueError, match="outside the approved"):
+        resolve_testing_root(tmp_path / ".." / "other-directory")
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: UserResponse(
+        user_id="example", username="example", email="example@example.com", roles=[],
+        permissions=["phi:view", "document:export", "phi:export"],
+    )
+    content = PAID.replace("SE*6", "CLP*SECOND-CLAIM*4*90*0*0~\nCAS*CO*96*90~\nSE*8")
+    files = {"file": ("private-filename.835", content)}
+    with TestClient(app) as client:
+        assert client.post("/era-eob/draft", files=files).status_code == 200
+        assert not (tmp_path / "outputs").exists()
+        monkeypatch.setenv("ERA_TESTING_EXPORT", "1")
+        for _ in range(2):
+            assert len(client.post("/era-eob/draft", files=files).json()["claims"]) == 2
+        manual = client.post("/era-eob/draft?download=pdf&mask_phi=false", files=files)
+        assert manual.status_code == 200
+    manifests = sorted((tmp_path / "outputs").glob("*/json/*.json"))
+    assert len(manifests) == 2
+    for path in manifests:
+        encoded = path.read_text(encoding="utf-8")
+        assert all(value not in encoded for value in ("SYNTHETIC-001", "SECOND-CLAIM", "private-filename"))
+        index = json.loads(encoded)["artifacts"]
+        assert index["source_sha256"] == hashlib.sha256(content.encode()).hexdigest()
+        assert len(index["pdf"]) == 2 and (tmp_path / index["validation"]).exists()
+        for number, pdf_file in enumerate(index["pdf"], 1):
+            with pymupdf.open(tmp_path / pdf_file) as pdf:
+                text = " ".join(page.get_text() for page in pdf)
+            assert f"Claim {number}" in text and "Hidden by privacy settings" in text
+            assert "SYNTHETIC-001" not in text and "SECOND-CLAIM" not in text
 
 
 def test_field_instructions_handle_phrases_and_exclusions():
@@ -175,7 +217,10 @@ def test_signed_in_viewer_can_preview_own_upload_with_auth_middleware_disabled()
     app.dependency_overrides[get_rbac_manager] = lambda: rbac
 
     headers = {"Authorization": "Bearer synthetic"}
-    with TestClient(app) as client, patch("src.api.routes.era_eob.protect_document", return_value=False):
+    with (
+        TestClient(app) as client,
+        patch("src.api.routes.era_eob.protect_document", return_value=False) as protection,
+    ):
         assert client.get("/era-eob/options").status_code == 401
         assert client.post("/era-eob/draft", files={"file": ("synthetic.835", PAID)}).status_code == 401
         assert client.get("/era-eob/options", headers=headers).status_code == 200
@@ -194,8 +239,11 @@ def test_signed_in_viewer_can_preview_own_upload_with_auth_middleware_disabled()
         assert response.json()["claims"][0]["fields"][1]["entries"][0]["value"] == "$120.00"
         assert response.json()["can_download"]
         assert response.json()["download_masks_identifiers"]
+        assert response.json()["download_masking_requirement"] == "export_permissions"
         assert "SYNTHETIC-001" in response.text
-        viewer_download = client.post("/era-eob/draft?download=html", files={"file": ("synthetic.835", PAID)}, headers=headers)
+        viewer_download = client.post(
+            "/era-eob/draft?download=html&mask_phi=false", files={"file": ("synthetic.835", PAID)}, headers=headers,
+        )
         assert viewer_download.status_code == 200
         assert "SYNTHETIC-001" not in viewer_download.text
 
@@ -227,9 +275,27 @@ def test_signed_in_viewer_can_preview_own_upload_with_auth_middleware_disabled()
         assert "SYNTHETIC-001" not in text
 
         viewer.roles = {Role.ANALYST}
-        full_html = client.post("/era-eob/draft?download=html", files={"file": ("synthetic.835", PAID)}, headers=headers)
+        full_html = client.post(
+            "/era-eob/draft?download=html&mask_phi=false", files={"file": ("synthetic.835", PAID)}, headers=headers,
+        )
         assert full_html.status_code == 200
         assert "SYNTHETIC-001" in full_html.text
+
+        masked_html = client.post(
+            "/era-eob/draft?download=html&mask_phi=true", files={"file": ("synthetic.835", PAID)}, headers=headers,
+        )
+        assert masked_html.status_code == 200 and "SYNTHETIC-001" not in masked_html.text
+        assert "$120.00" in masked_html.text
+
+        protection.return_value = True
+        protected_preview = client.post("/era-eob/draft", files={"file": ("synthetic.835", PAID)}, headers=headers)
+        assert protected_preview.status_code == 200
+        assert protected_preview.json()["download_masking_requirement"] == "server_policy"
+        forced_mask = client.post(
+            "/era-eob/draft?download=html&mask_phi=false", files={"file": ("synthetic.835", PAID)}, headers=headers,
+        )
+        assert forced_mask.status_code == 200 and "SYNTHETIC-001" not in forced_mask.text
+        protection.return_value = False
 
         second = PAID.replace("SE*6", "CLP*SECOND-CLAIM*4*90*0*0~\nCAS*CO*96*90~\nSE*8")
         second_pdf = client.post(

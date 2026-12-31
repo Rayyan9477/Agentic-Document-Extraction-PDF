@@ -38,7 +38,7 @@ export interface EobEntry {
   value: string;
   source: string;
   explanation?: string;
-  origin?: 'extracted' | 'calculated';
+  origin?: 'extracted' | 'recovered' | 'calculated';
   evidence?: {
     raw: string;
     page: number;
@@ -97,6 +97,7 @@ export interface EobDraft {
   instructions_need_review: boolean;
   can_download: boolean;
   download_masks_identifiers: boolean;
+  download_masking_requirement?: 'server_policy' | 'export_permissions' | null;
   source_kind?: 'scan';
   draft_id?: string | null;
   can_finalize?: boolean;

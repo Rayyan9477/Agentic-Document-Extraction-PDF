@@ -30,6 +30,7 @@ function Entries({ entries, hidden = false, unreadable = false }: { entries: Eob
           <p>{value}</p>
           {explanation && <p className="mt-0.5 text-xs text-surface-700">{explanation}</p>}
           {origin === 'calculated' && <p className="text-xs text-surface-600">Calculated from source amounts</p>}
+          {origin === 'recovered' && <p className="text-xs text-surface-600">Recovered from source region</p>}
           {source && <p className="text-xs text-surface-600">{source}</p>}
         </div>
       ))}
@@ -93,6 +94,7 @@ export default function EraEobPage() {
   const [instructions, setInstructions] = useState('');
   const [claimNumber, setClaimNumber] = useState(1);
   const [claimFilter, setClaimFilter] = useState<ClaimFilter>('all');
+  const [maskDownloadPhi, setMaskDownloadPhi] = useState(true);
 
   const options = useQuery({
     queryKey: ['era-eob', 'options', userId], queryFn: eraEobApi.options,
@@ -101,6 +103,7 @@ export default function EraEobPage() {
   const draft = useMutation({ mutationFn: eraEobApi.generate, onSuccess: () => {
     setClaimFilter('all');
     setClaimNumber(1);
+    setMaskDownloadPhi(true);
   } });
   const downloadDraft = useMutation({ mutationFn: eraEobApi.download });
   const interpretation = useMutation({
@@ -146,10 +149,11 @@ export default function EraEobPage() {
 
   function downloadClaim(format: 'pdf' | 'html') {
     if (!file || !claim || !report) return;
+    const options = { format, claimNumber: claim.number, maskPhi: maskDownloadPhi || report.download_masks_identifiers };
     if (report.source_kind === 'scan') {
-      if (report.draft_id) downloadDraft.mutate({ draftId: report.draft_id, format, claimNumber: claim.number });
+      if (report.draft_id) downloadDraft.mutate({ ...options, draftId: report.draft_id });
     } else {
-      downloadDraft.mutate({ body: draftForm(file), format, claimNumber: claim.number });
+      downloadDraft.mutate({ ...options, body: draftForm(file) });
     }
   }
 
@@ -275,18 +279,32 @@ export default function EraEobPage() {
                     {claim && <p className="mt-1 text-sm font-semibold text-surface-900">Claim {claim.number}</p>}
                     {claim && <p className="mt-1 text-sm text-surface-600">Draft only. Not a bill.</p>}
                     {claim && report.can_download && report.download_masks_identifiers && (
-                      <p className="mt-1 text-sm text-surface-600">Downloads hide identifying fields.</p>
+                      <p id="eob-masking-required" className="mt-1 text-sm text-surface-600">
+                        {report.download_masking_requirement === 'export_permissions'
+                          ? 'Your account needs document export and PHI export permissions to turn off masking.'
+                          : 'Server privacy settings require masking in downloads.'}
+                      </p>
                     )}
                     {claim && report.source_kind === 'scan' && !report.can_download && (
                       <p role="status" className="mt-1 text-sm text-surface-600">Scan downloads are temporarily unavailable.</p>
                     )}
                   </div>
                   {claim && report.can_download && (
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" variant="primary" leftIcon={<Download className="h-4 w-4" />}
-                        disabled={downloadDraft.isPending} onClick={() => downloadClaim('pdf')}>Download PDF</Button>
-                      <Button size="sm" variant="secondary" disabled={downloadDraft.isPending}
-                        onClick={() => downloadClaim('html')}>Download HTML</Button>
+                    <div className="space-y-2">
+                      <label className="flex items-center gap-2 text-sm text-surface-700">
+                        <input type="checkbox" role="switch" className="h-4 w-4 accent-primary-700"
+                          checked={maskDownloadPhi || report.download_masks_identifiers}
+                          disabled={report.download_masks_identifiers || downloadDraft.isPending}
+                          aria-describedby={report.download_masks_identifiers ? 'eob-masking-required' : undefined}
+                          onChange={(event) => setMaskDownloadPhi(event.target.checked)} />
+                        Mask PHI in downloads
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="primary" leftIcon={<Download className="h-4 w-4" />}
+                          disabled={downloadDraft.isPending} onClick={() => downloadClaim('pdf')}>Download PDF</Button>
+                        <Button size="sm" variant="secondary" disabled={downloadDraft.isPending}
+                          onClick={() => downloadClaim('html')}>Download HTML</Button>
+                      </div>
                     </div>
                   )}
                 </div>}

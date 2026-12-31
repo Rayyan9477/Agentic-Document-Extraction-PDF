@@ -21,13 +21,14 @@ ISSUE_LABELS = {
     "patient_share_differs_from_pr_adjustments": "Reported patient responsibility differs from the PR adjustments.",
     "invalid_or_repeated_currency": "The ERA has an invalid or repeated currency segment. Amounts are shown without a currency symbol.",
     "patient_or_subscriber_correction_reported": "The payer reported corrected patient or subscriber information. Verify it before using this draft.",
-    "verify_scan_against_source": "Review extracted fields against the original scan. Amount checks only use the figures the scan reported.",
+    "verify_scan_against_source": "Review the draft against the original scan. Calculated amounts are labeled.",
     "scan_page_model_failed": "LM Studio could not reliably read this page. Review the source for omitted claims or fields.",
     "scan_claim_without_context": "An extracted entry had no claim reference, patient name, or service details. Check the source page.",
     "scan_claim_without_reference": "An entry had no verifiable claim reference. Check the source page before using the draft.",
     "scan_page_ocr_failed": "The page could not be read. Check the source for omitted claims or fields.",
     "scan_page_without_claims": "No claim boundary could be identified on this page.",
     "ambiguous_scan_cells": "Some table cells had conflicting reads or column assignments.",
+    "scan_reread_conflict": "A focused reread found conflicting evidence. Verify the affected fields against the source.",
     "conflicting_scan_totals": "The document shows different transaction totals on different pages.",
     "conflicting_remittance_metadata": "Some remittance details differ between source pages. Review each claim in context.",
     "scan_financial_review": "Some amount checks need review. Compare the figures against the source.",
@@ -74,8 +75,8 @@ td.source, .missing { color: #425671; font-size: 9pt; }
 .entry-note { color: #425671; font-size: 8pt; }
 .service-table td { padding: 4pt; }
 .scan { font-size: 8.5pt; line-height: 1.16; }
-.scan h2 { margin: 9pt 0 3pt; }
-.scan th, .scan td { padding: 2.5pt 5pt; }
+.scan h2 { margin: 8pt 0 3pt; }
+.scan th, .scan td { padding: 2pt 5pt; }
 .scan .service-table { font-size: 8pt; }
 .scan .service-table .entry-note { font-size: 7pt; }
 .scan .missing-fields { color: #425671; margin-top: 8pt; }
@@ -83,6 +84,8 @@ td.source, .missing { color: #425671; font-size: 9pt; }
 
 def _entry_note(entry: dict[str, Any]) -> str:
     note = entry.get("explanation") or ("Calculated from source amounts" if entry.get("origin") == "calculated" else "")
+    if entry.get("origin") == "recovered":
+        note = f"{note} Recovered from source region.".strip()
     return f'<br><span class="entry-note">{escape(note)}</span>' if note else ""
 
 
@@ -155,11 +158,15 @@ def render_eob_html(claim: dict[str, Any], file_issues: list[dict[str, Any]], un
                   and (field["id"] not in tabulated_fields or field["entries"])]
     missing = ""
     if scanned:
-        missing_labels = [escape(field["label"] + (" (unreadable)" if field.get("missing_reason") == "unreadable" else ""))
-                          for field in fields if not field["entries"] and not field["hidden"]]
+        labels = {"not_reported": "Not reported in the source", "unreadable": "Located but unreadable",
+                  "not_located_or_unreadable": "Could not verify in the scan"}
+        groups: dict[str, list[str]] = {}
+        for field in fields:
+            if not field["entries"] and not field["hidden"]:
+                reason = labels.get(field.get("missing_reason", ""), "Could not verify in the scan")
+                groups.setdefault(reason, []).append(escape(field["label"]))
         fields = [field for field in fields if field["entries"] or field["hidden"]]
-        if missing_labels:
-            missing = '<p class="missing-fields">Fields not located or unreadable in the scan: ' + ", ".join(missing_labels) + ".</p>"
+        missing = "".join(f'<p class="missing-fields">{reason}: {", ".join(names)}.</p>' for reason, names in groups.items())
     currency = claim.get("currency")
     currency_label = ""
     if currency:
@@ -191,6 +198,10 @@ def render_eob_html(claim: dict[str, Any], file_issues: list[dict[str, Any]], un
 <h1>Explanation of benefits draft</h1><p class="draft">Draft only. Not a bill.</p>
 <p class="{status_style}"><strong>Claim {number}</strong> &nbsp;·&nbsp; {status}{currency_label}</p>
 {heading}{review}{sections}</body></html>"""
+
+
+def render_claim_pdf(claim: dict[str, Any], issues: list[dict[str, Any]], unresolved: bool = False) -> bytes:
+    return render_eob_pdf(render_eob_html(claim, issues, unresolved, paginate=True), claim["number"])
 
 
 def render_eob_pdf(html: str, claim_number: int) -> bytes:

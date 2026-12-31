@@ -15,11 +15,11 @@ _HEADERS = {
     "procedure": ("CPT", "HCPCS", "CPT HCPCS", "Procedure", "Procedure Code"),
     "units": ("Units", "Qty", "Quantity"),
     "modifiers": ("Modifier", "Modifiers", "Mod"),
-    "charges": ("Billed", "Charges", "Submitted Amount", "Billed Amount", "Provider Charges"),
-    "allowed_amount": ("Allowed", "Approved Amount", "Allowed Amount", "Approved"),
-    "adjusted": ("ADJ", "Adjustment", "Adjustments", "Write-off", "Adjustment Amount", "Contractual Adjustment"),
-    "patient_share": ("PAT RESP", "PR", "Patient Responsibility", "Patient Resp", "Member Responsibility"),
-    "paid": ("Paid", "Plan Paid", "Benefit Paid", "Amount Paid", "Insurance Payment"),
+    "charges": ("Billed", "Charges", "Submitted Amount", "Billed Amount", "Provider Charges", "Submitted Charges", "Charge Amt"),
+    "allowed_amount": ("Allowed", "Approved Amount", "Allowed Amount", "Approved", "Eligible Amount", "Allowed Amt"),
+    "adjusted": ("ADJ", "Adjustment", "Adjustments", "Write-off", "Adjustment Amount", "Contractual Adjustment", "Adj Amt"),
+    "patient_share": ("PAT RESP", "PR", "Patient Responsibility", "Patient Resp", "Member Responsibility", "Member Owes"),
+    "paid": ("Paid", "Plan Paid", "Benefit Paid", "Amount Paid", "Insurance Payment", "Paid Amt", "Payer Paid"),
     "codes": ("Reason Code", "Group Reason", "Adjustment Code", "CARC", "Reason Codes"),
     "remarks": ("Remark Code", "Remark Codes", "RARC"),
 }
@@ -31,7 +31,7 @@ _LABELS = {
     "claim_status": r"(?:claim\s*)?(?:status|st[ait]*t?us|stts)",
     "payer": r"(?:payer(?:\s*name)?|health\s*plan|insurer)",
     "payee": r"(?:payee(?:\s*name)?|billing\s*provider|provider\s*name)",
-    "provider_id": r"(?:prov[iIl]der\s*(?:id|identifier|number)|npi)",
+    "provider_id": r"(?:prov[iIl]der[\s.\-]*(?:id|identifier|number|no\.?)|npi)",
     "remittance_date": r"(?:remittance\s*date|payment\s*date)",
     "payment_trace": r"(?:trace(?:\s*[/]\s*re[ft]erence|\s*(?:reference|number|id))?|check\s*number|eft\s*trace)",
     "payment_method": r"(?:payment\s*method|payment\s*type)",
@@ -153,7 +153,7 @@ def _metadata_from_document(rows: list[list[Evidence]]) -> tuple[dict[str, Evide
 
 def _new_claim(fields: dict[str, Evidence], page: int) -> dict[str, Any]:
     return {"fields": fields, "amounts": {}, "lines": [], "codes": [], "remarks": [], "page": page,
-            "closed": False, "problem_cells": [], "layout_detected": False}
+            "closed": False, "problem_cells": [], "layout_detected": False, "header_rows": []}
 
 
 def _row_values(row: list[Evidence], columns: dict[str, Evidence]) -> tuple[dict[str, Evidence], list[str]]:
@@ -161,7 +161,7 @@ def _row_values(row: list[Evidence], columns: dict[str, Evidence]) -> tuple[dict
     problems = []
     numeric = {key: header for key, header in columns.items() if key in MONEY_FIELDS}
     for cell in row:
-        if re.fullmatch(r"[()$€£¥+\u2212\-\d,. ]+", cell.text) and (read_amount(cell) or len(cell.text) >= 4) and numeric:
+        if re.fullmatch(r"[()$€£¥+\u2212\-\d,.: ]+", cell.text) and (read_amount(cell) or len(cell.text) >= 4) and numeric:
             key, header = min(numeric.items(), key=lambda item: abs(_x(item[1], right=True) - _x(cell, right=True)))
             # Date/units/procedure values cannot enter financial columns.
             if _x(cell, right=True) < min(_x(mark) for mark in numeric.values()) - 4:
@@ -191,6 +191,14 @@ def remark_codes(text: str) -> list[str]:
     if not _REMARK_LIST.fullmatch(values):
         return []
     return list(dict.fromkeys(code.upper() for code in _REMARK.findall(values)))
+
+
+def damaged_remark_label(text: str) -> str | None:
+    """Locate a likely remark continuation without using its value to select the service."""
+    match = re.fullmatch(r"([A-Za-z]{4,7}?)(?:[.:\s]+|(?=[MN]))(\S.*)", text.strip(), re.I)
+    if match and any(_one_edit(_key(match[1]), label) for label in ("REMARK", "REMARKS")):
+        return match[2]
+    return None
 
 
 def _remark_cells(row: list[Evidence], columns: dict[str, Evidence]) -> list[Evidence]:
@@ -265,6 +273,7 @@ def _service(row: list[Evidence], columns: dict[str, Evidence], amounts: dict[st
     codes = list(dict.fromkeys(code for cell in code_cells for code in adjustment_codes(cell.text)))
     line = {"fields": fields, "amounts": {key: value for key, cell in amounts.items() if (value := read_amount(cell)) is not None},
             "raw_amounts": amounts, "codes": codes, "code_cells": code_cells, "remarks": [], "remark_cells": [],
+            "row_cells": row, "columns": columns, "remark_candidates": [],
             "itemized_adjustments": _itemized_adjustments(code_cells),
             "code_region": None if shared_code_column else _adjustment_region(row, columns),
             "procedure_cell": choices[0] if choices else None, "procedure_heading": heading.text if heading else ""}
@@ -344,6 +353,7 @@ def parse_page(cells: list[Evidence], page: int, *, alternate_cells: list[Eviden
             provider_adjustments.append({"code": match[2].upper(), "amount": amount, "source": cell,
                                          "payment_impact": bool(match[1] and amount and match[3].startswith(("+", "-", "(")))})
     claims = []
+    document_rows = []
     current = None
     columns = {}
     active_line = None
@@ -358,6 +368,8 @@ def parse_page(cells: list[Evidence], page: int, *, alternate_cells: list[Eviden
                 claims.append(current)
                 columns = {}
         if current is None:
+            if not claims:
+                document_rows.append(row)
             continue
         if identity or labels.keys() & {"member_id", "claim_status"}:
             current["fields"].update(labels)
@@ -372,6 +384,8 @@ def parse_page(cells: list[Evidence], page: int, *, alternate_cells: list[Eviden
             continue
         if current["closed"]:
             continue
+        if not columns:
+            current["header_rows"].append(row)
         values, problems = _row_values(row, columns)
         is_total = any(_key(cell.text) in _CLAIM_TOTALS for cell in row) or (
             len(values) >= 2 and any(_one_edit(_key(cell.text), "CLAIMTOTAL") for cell in row[:1])
@@ -379,6 +393,8 @@ def parse_page(cells: list[Evidence], page: int, *, alternate_cells: list[Eviden
         current["problem_cells"].extend(problems)
         if is_total:
             current["amounts"].update({key: value for key, cell in values.items() if (value := read_amount(cell)) is not None})
+            current["raw_amounts"] = values
+            current["row_cells"], current["columns"] = row, columns
             current["unreadable"] = sorted(values.keys() - current["amounts"].keys())
             current["closed"] = True
             active_line = None
@@ -399,6 +415,11 @@ def parse_page(cells: list[Evidence], page: int, *, alternate_cells: list[Eviden
             current.setdefault("code_cells", []).extend(claim_cells)
             current.setdefault("itemized_adjustments", []).extend(_itemized_adjustments(claim_cells))
             current["codes"] = list(dict.fromkeys([*current["codes"], *(code for cell in claim_cells for code in adjustment_codes(cell.text))]))
+        elif not values and active_line is not None and len(row) == 1 and damaged_remark_label(row[0].text):
+            cell = row[0]
+            if -5 <= cell.box[1] - previous_bottom <= (cell.box[3] - cell.box[1]) * 1.4:
+                active_line["remark_candidates"].append(cell)
+            active_line = None
         elif not columns:
             active_line = None
             for cell in row:
@@ -413,4 +434,5 @@ def parse_page(cells: list[Evidence], page: int, *, alternate_cells: list[Eviden
                     current.setdefault("code_cells", []).append(cell)
         else:
             active_line = None
-    return {"fields": remittance, "totals": transaction, "claims": claims, "cells": cells, "provider_adjustments": provider_adjustments}
+    return {"fields": remittance, "totals": transaction, "claims": claims, "cells": cells,
+            "provider_adjustments": provider_adjustments, "document_rows": document_rows}

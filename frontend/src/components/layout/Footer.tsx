@@ -14,11 +14,11 @@ const Footer: React.FC<FooterProps> = ({ className }) => {
   return (
     <footer
       className={cn(
-        'bg-white border-t border-surface-200 py-4 px-6',
+        'bg-white border-t border-surface-200 py-4 px-6 lg:h-[52px] lg:py-0',
         className
       )}
     >
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 lg:h-full">
         <div className="text-sm text-surface-500">
           &copy; {currentYear} PDF Document Extraction System. All rights reserved.
         </div>

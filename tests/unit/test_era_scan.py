@@ -16,6 +16,7 @@ from src.pipeline.era_scan import (
     MAX_SCAN_PAGES,
     ScanInputError,
     _crop_candidates,
+    _recover_unreadable_amounts,
     evaluate_remittance_scan,
 )
 from src.pipeline.remittance_layout import parse_page
@@ -94,6 +95,49 @@ def test_conflicting_claim_and_secondary_or_reversal_are_not_passing_checks():
     assert tx_checks[0]["status"] == "passed"
     assert totals["paid"].public()["origin"] == "calculated"
     assert read_amount(Evidence("13450", 1, None, "ocr")) is None
+
+
+def test_claim_status_is_normalized_before_financial_rules():
+    parsed = parse_page([_cell("Claim: EX-88", 30, 30), _cell("Status: ProcessedAsSecondary", 180, 30),
+                        _cell("Paid: 33.30", 30, 60)], 1)
+    claim, = assemble_report([parsed], [])["claims"]
+    assert claim["details"]["claim_status"] == ("2", "Page 1")
+    check, = claim["financial_validation"]
+    assert check["rule"] == "exception_requires_review"
+    assert claim["details"]["evidence"]["claim_status"]["evidence"][0]["raw"] == "Status: ProcessedAsSecondary"
+
+
+def test_amount_crop_requires_agreement_and_preserves_readable_cells():
+    garbled = replace(_cell("34:00", 200, 200), method="ocr")
+    billed = read_amount(replace(garbled, text="95.00"))
+    line = {"raw_amounts": {"adjusted": garbled, "charges": garbled}, "amounts": {"charges": billed}}
+    parsed = {"claims": [{"lines": [line]}]}
+    gray = np.zeros((500, 500), dtype=np.uint8)
+    with patch("src.pipeline.era_scan.recognize_crop", return_value=["34.00", "84.00", "34.00"]):
+        _recover_unreadable_amounts(parsed, gray)
+    assert "adjusted" not in line["amounts"]
+    with patch("src.pipeline.era_scan.recognize_crop", return_value=["34.00", "34.00", "34:00"]) as ocr:
+        _recover_unreadable_amounts(parsed, gray)
+    ocr.assert_called_once()
+    assert line["amounts"]["charges"] is billed
+    assert line["amounts"]["adjusted"].public()["origin"] == "extracted"
+    assert line["amounts"]["adjusted"].evidence[0].method == "ocr_crop"
+    assert str(read_amount(replace(garbled, text="95.00.")).value) == "95.00"
+    assert read_amount(replace(garbled, text="95:00")) is None
+
+
+def test_claim_subtotal_requires_verified_details_and_separate_transaction_amount():
+    header = ("Service Date", "HCPCS", "Payer Paid", "Allowed Amt", "Write-off", "Member Owes", "Charge Amt", "Group/Reason")
+    lines = [("2026-12-04", "99214", "80.00", "100.00", "50.00", "20.00", "150.00", "CO-45 / PR-3"),
+             ("Claim total", "", "80.00", "100.00", "50.00", "20.00", "150:00", "")]
+    cells = [_cell("TOTAL BILLED", 30, 14), _cell("$150.00", 30, 29), _cell("Provider.ID: ABC9", 310, 14),
+             _cell("Patient: Example", 30, 53), _cell("Claim: ABC-01", 300, 53), *_table(header, lines)]
+    report = assemble_report([parse_page(cells, 1)], [])
+    claim = report["claims"][0]
+    assert claim["charges"] == "150.00" and claim["details"]["provider_id"][0] == "ABC9"
+    assert claim["details"]["evidence"]["charges"]["origin"] == "calculated"
+    assert len(claim["details"]["evidence"]["charges"]["evidence"]) == 2
+    assert assemble_report([parse_page([cell for cell in cells if cell.text != "$150.00"], 1)], [])["claims"][0]["charges"] is None
 
 
 def test_distinct_patients_with_repeated_reference_are_kept_separate():
@@ -228,7 +272,7 @@ def test_scan_download_uses_saved_claim_and_rechecks_permissions():
     with (
         TestClient(app) as client,
         patch("src.api.routes.era_eob.celery_app", Mock(backend=Mock(client=redis))),
-        patch("src.api.routes.era_eob.protect_document", return_value=False),
+        patch("src.api.routes.era_eob.protect_document", return_value=False) as protection,
         patch("src.pipeline.era_scan.image_spans") as ocr,
     ):
         response = client.post("/era-eob/draft", files={"file": ("scan.pdf", _pdf(claim=True), "application/pdf")})
@@ -242,10 +286,20 @@ def test_scan_download_uses_saved_claim_and_rechecks_permissions():
         assert "base64" not in snapshot
         assert "Example Patient" not in json.dumps(json.loads(snapshot)["masked"])
 
-        full = client.get(path + "?download=html")
+        assert not draft["download_masks_identifiers"] and "Example Patient" in response.text
+        assert draft["download_masking_requirement"] is None
+        full = client.get(path + "?download=html&mask_phi=false")
         assert full.status_code == 200 and "Example Patient" in full.text and "Page 1" in full.text
+        masked_html = client.get(path + "?download=html&mask_phi=true")
+        assert masked_html.status_code == 200 and "Example Patient" not in masked_html.text
+        assert "SCAN-01" not in masked_html.text and "25.00" in masked_html.text
+
+        protection.return_value = True
+        forced_mask = client.get(path + "?download=html&mask_phi=false")
+        assert forced_mask.status_code == 200 and "Example Patient" not in forced_mask.text
+        protection.return_value = False
         user.permissions = ["phi:view"]
-        masked = client.get(path)
+        masked = client.get(path + "?mask_phi=false")
         assert masked.status_code == 200
         with pymupdf.open(stream=masked.content, filetype="pdf") as document:
             content = "".join(page.get_text() for page in document)
@@ -266,3 +320,24 @@ def test_pdf_repeats_table_headers_without_stranding_the_last_row():
     assert len(tables) == 3
     assert all("Procedure" in table and table.count("LINE-") >= 2 for table in tables)
     assert sum(table.count("LINE-") for table in tables) == len(entries)
+
+
+def test_testing_mode_persists_masked_scan_stages(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.export.era_testing.APPROVED_ROOT", tmp_path.resolve())
+    monkeypatch.delenv("ERA_TESTING_ROOT", raising=False)
+    monkeypatch.setenv("ERA_TESTING_EXPORT", "1")
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: UserResponse(
+        user_id="owner", username="owner", email="own@example.com", roles=[],
+        permissions=["phi:view", "document:export", "phi:export"],
+    )
+    with (TestClient(app) as client, patch("src.api.routes.era_eob.protect_document", return_value=False),
+          patch("src.api.routes.era_eob.celery_app", Mock())):
+        draft = client.post("/era-eob/draft", files={"file": ("scan.pdf", _pdf(claim=True), "application/pdf")})
+    assert draft.status_code == 200 and "Example Patient" in draft.text
+    stages = list((tmp_path / "outputs").glob("*/json/*.json"))
+    assert len(stages) == 3
+    assert any(stage.stem.endswith("-initial") for stage in stages)
+    assert any(stage.stem.endswith("-secondary") for stage in stages)
+    assert all("Example Patient" not in stage.read_text(encoding="utf-8") for stage in stages)

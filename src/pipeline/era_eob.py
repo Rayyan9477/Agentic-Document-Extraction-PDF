@@ -131,7 +131,7 @@ def _adjustment_entries(levels: list[dict[str, Any]], currency: str | None) -> l
             value = f"{code} · {_format_amount(item['amount'], currency)}" if item["amount"] is not None else code
             entry = _entry(value, item["source"], explain_adjustment(item["reason"], item["group"]) if item["reason"] else None)
             if "evidence" in item:
-                entry.update(origin="extracted", evidence=item["evidence"], validation_status="review")
+                entry.update(origin=item.get("origin", "extracted"), evidence=item["evidence"], validation_status="review")
             entries.append(entry)
     return entries
 
@@ -148,7 +148,8 @@ def _remark_entries(level: dict[str, Any]) -> list[dict[str, Any]]:
         entry = _entry(code, source, explain_remark(code))
         evidence = level.get("remark_evidence", {}).get(code)
         if evidence:
-            entry.update(evidence=[evidence], origin="extracted", validation_status="review")
+            entry.update(evidence=[evidence], origin="recovered" if evidence["method"] == "ocr_second_pass" else "extracted",
+                         validation_status="review")
         entries.append(entry)
     return entries
 

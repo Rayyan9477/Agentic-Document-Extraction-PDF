@@ -4,10 +4,14 @@ import base64
 import re
 from collections import Counter
 from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import partial
 from io import BytesIO
 from pathlib import PurePath
+from time import monotonic
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -17,6 +21,7 @@ from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.client.lm_client import LMClientError, LMStudioClient, VisionRequest
+from src.config.settings import get_settings
 from src.pipeline.remittance_layout import (
     adjustment_codes,
     parse_page,
@@ -24,6 +29,12 @@ from src.pipeline.remittance_layout import (
     valid_procedure,
 )
 from src.pipeline.remittance_report import assemble_report
+from src.pipeline.remittance_second_pass import (
+    RegionResponse,
+    SecondarySettings,
+    SecondaryTrace,
+    reread_page,
+)
 from src.preprocessing.remittance_ocr import image_spans, pdf_spans, prepare_scan, recognize_crop
 from src.validation.remittance import Evidence, read_amount, reconcile_claim
 
@@ -43,6 +54,14 @@ class ScanInputError(ValueError):
 
 class ScanModelError(Exception):
     """No local recognition engine could read the scan."""
+
+
+@dataclass
+class ScanVisionBudget:
+    limit: int
+    calls: int = 0
+    reported_tokens: int = 0
+    responses_with_usage: int = 0
 
 
 def _has_image_signature(raw: bytes) -> bool:
@@ -185,6 +204,19 @@ def _crop_candidates(parsed: dict[str, Any], gray: np.ndarray) -> list[_Crop]:
     return [target for target in (*targets, *remarks) if target.region.size]
 
 
+def _recover_unreadable_amounts(parsed: dict[str, Any], gray: np.ndarray) -> None:
+    """Re-read located but unreadable cells, accepting only agreeing decimal readings."""
+    pending = [(level, key, cell) for claim in parsed["claims"] for level in (claim, *claim["lines"])
+               for key, cell in level.get("raw_amounts", {}).items() if key not in level["amounts"]]
+    for level, field, cell in pending[:12]:
+        observations = recognize_crop(_crop(gray, cell))
+        amounts = [amount for reading in observations
+                   if (amount := read_amount(replace(cell, text=reading, raw_text=reading, method="ocr_crop", reliability=None)))]
+        counts = Counter(amount.value for amount in amounts)
+        if len(counts) == 1 and len(amounts) >= 2:
+            level["amounts"][field] = amounts[0]
+
+
 def _contact_sheet(targets: list[_Crop]) -> bytes:
     row_height, width = 132, 650
     image = Image.new("RGB", (width, row_height * len(targets)), "white")
@@ -203,7 +235,7 @@ def _contact_sheet(targets: list[_Crop]) -> bytes:
     return output.getvalue()
 
 
-def _vision_read(targets: list[_Crop]) -> dict[int, str]:
+def _vision_read(targets: list[_Crop], budget: ScanVisionBudget | None = None) -> dict[int, str]:
     data = base64.b64encode(_contact_sheet(targets)).decode("ascii")
     request = VisionRequest(
         image_data="data:image/png;base64," + data,
@@ -216,16 +248,21 @@ def _vision_read(targets: list[_Crop]) -> dict[int, str]:
     schema = {"type": "json_schema", "json_schema": {"name": "remittance_cells", "schema": _CellResponse.model_json_schema()}}
     with LMStudioClient(max_retries=1, reasoning_effort="none") as client:
         response = client.send_vision_request(request, response_format=schema)
+    if budget is not None and response.total_tokens:
+        budget.reported_tokens += response.total_tokens
+        budget.responses_with_usage += 1
     parsed = _CellResponse.model_validate_json(response.content)
     counts = Counter(cell.id for cell in parsed.cells)
     return {cell.id: cell.text for cell in parsed.cells if cell.text and counts[cell.id] == 1 and cell.id <= len(targets)}
 
 
-def _refine(parsed: dict[str, Any], image: bytes, repair: bool, orientation: int, *, use_vision: bool) -> bool:
+def _refine(parsed: dict[str, Any], image: bytes, repair: bool, orientation: int, *, use_vision: bool,
+            budget: ScanVisionBudget | None = None) -> bool:
     if not any(claim["lines"] for claim in parsed["claims"]):
         return False
     gray, transform = prepare_scan(image, repair=repair, orientation=orientation)
     _recover_adjustments(parsed, gray, transform)
+    _recover_unreadable_amounts(parsed, gray)
     if not use_vision:
         return False
     targets = _crop_candidates(parsed, gray)
@@ -237,8 +274,13 @@ def _refine(parsed: dict[str, Any], image: bytes, repair: bool, orientation: int
     # Keep remark rereads out of the amount/adjustment requests so they cannot alter or displace those readings.
     batches = [group[start:start + 12] for group in groups for start in range(0, min(len(group), 24), 12)]
     for batch in batches:
+        if budget is not None:
+            if budget.calls >= budget.limit:
+                failed = True
+                break
+            budget.calls += 1
         try:
-            readings = _vision_read(batch)
+            readings = _vision_read(batch, budget) if budget is not None else _vision_read(batch)
         except (LMClientError, OpenAIError, ValidationError):
             failed = True
             continue
@@ -294,12 +336,47 @@ def _combine_mixed_page(native: dict, raster: dict) -> dict:
             "claims": [*native["claims"], *additional]}
 
 
-def evaluate_remittance_scan(raw: bytes, filename: str | None, *, use_vision: bool = True) -> dict[str, Any]:
+def _secondary_vision(request: VisionRequest, settings: SecondarySettings, trace: SecondaryTrace,
+                      budget: ScanVisionBudget | None) -> RegionResponse | None:
+    if budget is not None and budget.calls >= budget.limit:
+        return None
+    endpoint = urlsplit(str(get_settings().lm_studio.base_url))
+    if endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return None
+    schema = {"type": "json_schema", "json_schema": {"name": "remittance_region", "schema": RegionResponse.model_json_schema()}}
+    attempts = settings.vision_attempts
+    if budget is not None:
+        attempts = min(attempts, budget.limit - budget.calls)
+        budget.calls += attempts
+    try:
+        with LMStudioClient(timeout=settings.vision_timeout, max_retries=attempts, reasoning_effort="none") as client:
+            result = client.send_vision_request(request, response_format=schema)
+        trace.tokens += result.total_tokens
+        if budget is not None and result.total_tokens:
+            budget.reported_tokens += result.total_tokens
+            budget.responses_with_usage += 1
+        return RegionResponse.model_validate_json(result.content)
+    except (LMClientError, OpenAIError, ValidationError):
+        return None
+
+
+def evaluate_remittance_scan(raw: bytes, filename: str | None, *, use_vision: bool = True,
+                             budget: ScanVisionBudget | None = None, secondary: SecondarySettings | None = None,
+                             audit: dict[str, Any] | None = None) -> dict[str, Any]:
     """Extract structured cells and allow LM Studio to re-read specific ambiguous regions."""
     pages = []
+    initial_pages = []
+    settings = secondary or SecondarySettings.from_env()
+    trace = SecondaryTrace()
+    targeted = settings.mode in {"targeted", "recovery"} and settings.passes > 0
+
+    def read_regions(request):
+        return _secondary_vision(request, settings, trace, budget)
+
     issues = [{"code": "verify_scan_against_source"}]
     for page, (image, native, mixed) in enumerate(_scan_pages(raw, filename), 1):
         parsed = parse_page(native, page)
+        recovery_page = None
         if mixed or not parsed["claims"] or not _coverage(parsed)[2]:
             try:
                 cells = image_spans(image, page)
@@ -320,17 +397,38 @@ def evaluate_remittance_scan(raw: bytes, filename: str | None, *, use_vision: bo
                             raster, repair, orientation = alternative, enhanced, angle
                         if _coverage(raster)[0] and _coverage(raster)[2]:
                             break
-                if _refine(raster, image, repair, orientation, use_vision=use_vision):
+                if _refine(raster, image, repair, orientation, use_vision=use_vision, budget=budget):
                     issues.append({"code": "scan_page_model_failed", "page": page})
                 if mixed and _coverage(parsed)[2]:
+                    native_count = len(parsed["claims"])
                     parsed = _combine_mixed_page(parsed, raster)
+                    if len(parsed["claims"]) > native_count:
+                        recovery_page = {**raster, "claims": parsed["claims"][native_count:], "fields": parsed["fields"]}
                 elif not native or _coverage(raster) > _coverage(parsed):
                     parsed = raster
+                    recovery_page = parsed
             except ImportError as exc:
                 raise ScanModelError("Local OCR is unavailable. Install the remittance OCR dependency and try again.") from exc
             except cv2.error:
                 issues.append({"code": "scan_page_ocr_failed", "page": page})
         if not parsed["claims"] and parsed["cells"]:
             issues.append({"code": "scan_page_without_claims", "page": page})
+        recover_raster = (settings.mode != "baseline" and settings.passes and recovery_page is not None
+                          and recovery_page["claims"] and trace.regions < settings.regions)
+        if audit is not None:
+            initial_pages.append(deepcopy(parsed))
+        if recover_raster:
+            started = monotonic()
+            try:
+                reread_page(recovery_page, partial(prepare_scan, image, repair=repair, orientation=orientation), settings, trace,
+                            read_regions if use_vision and targeted and settings.vision_calls else None)
+            except cv2.error:
+                issues.append({"code": "scan_page_ocr_failed", "page": page})
+            finally:
+                trace.elapsed_seconds += monotonic() - started
         pages.append(parsed)
-    return assemble_report(pages, issues)
+    if audit is not None:
+        audit.update(initial=assemble_report(initial_pages, list(issues)), secondary=trace.events,
+                     regions=trace.regions, vision_batches=trace.vision_calls, vision_tokens=trace.tokens,
+                     elapsed_seconds=round(trace.elapsed_seconds, 4))
+    return assemble_report(pages, issues, extended_recovery=settings.mode == "recovery" and settings.passes > 0)
